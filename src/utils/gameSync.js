@@ -1,9 +1,13 @@
 const CHANNEL_NAME = 'the-lost-christmas-sync'
 const STORAGE_KEY = 'tlc_sync_event'
 
+const LOCAL_ORIGIN_ID = `TAB-${Math.random().toString(36).slice(2, 9)}`
+
 /**
- * Publishes a sync message (admin command or player state heartbeat) across
- * same-origin tabs/windows using BroadcastChannel with localStorage fallback.
+ * Publishes a sync message across:
+ * 1) Server SSE relay (/api/sync/publish) for cross-browser / cross-device sync
+ * 2) BroadcastChannel for instant same-browser multi-tab sync
+ * 3) localStorage event fallback
  */
 export function publishSyncMessage(type, payload = {}, options = {}) {
   const message = {
@@ -12,6 +16,7 @@ export function publishSyncMessage(type, payload = {}, options = {}) {
     type,
     targetPlayerId: options.targetPlayerId ?? 'all',
     senderId: options.senderId ?? null,
+    originClientId: LOCAL_ORIGIN_ID,
     payload,
   }
 
@@ -31,21 +36,38 @@ export function publishSyncMessage(type, payload = {}, options = {}) {
     // Ignore localStorage errors.
   }
 
+  try {
+    if (typeof fetch === 'function') {
+      fetch('/api/sync/publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(message),
+        keepalive: Boolean(options.keepalive),
+      }).catch(() => {})
+    }
+  } catch {
+    // Ignore network errors when running on pure static hosting without relay.
+  }
+
   return message.id
 }
 
 /**
- * Subscribes to sync messages originating from other tabs/windows.
+ * Subscribes to live sync messages from SSE, BroadcastChannel, and localStorage.
+ * Deduplicates across transports by message ID and ignores self-echoes.
  */
-export function subscribeSyncMessages(minTimestamp, onMessage) {
+export function subscribeSyncMessages({ role = 'unknown', clientId = '', onMessage }) {
   const seenIds = new Set()
+  const subscribedAt = Date.now()
 
-  const handleMessage = (raw) => {
+  const handleMessage = (raw, isStorageReplay = false) => {
     if (!raw || !raw.id || !raw.type) return
-    if (raw.timestamp < minTimestamp) return
+    if (raw.originClientId === LOCAL_ORIGIN_ID) return
+    if (isStorageReplay && raw.timestamp < subscribedAt - 500) return
     if (seenIds.has(raw.id)) return
+
     seenIds.add(raw.id)
-    if (seenIds.size > 400) {
+    if (seenIds.size > 600) {
       const first = seenIds.values().next().value
       seenIds.delete(first)
     }
@@ -57,7 +79,7 @@ export function subscribeSyncMessages(minTimestamp, onMessage) {
     if (typeof BroadcastChannel !== 'undefined') {
       channel = new BroadcastChannel(CHANNEL_NAME)
       channel.onmessage = (event) => {
-        handleMessage(event.data)
+        handleMessage(event.data, false)
       }
     }
   } catch {
@@ -68,19 +90,47 @@ export function subscribeSyncMessages(minTimestamp, onMessage) {
     if (event.key !== STORAGE_KEY || !event.newValue) return
     try {
       const parsed = JSON.parse(event.newValue)
-      handleMessage(parsed)
+      handleMessage(parsed, true)
     } catch {
       // Ignore malformed storage payload.
     }
   }
-
   window.addEventListener('storage', handleStorage)
+
+  let eventSource = null
+  try {
+    if (typeof EventSource !== 'undefined') {
+      const params = new URLSearchParams({
+        role,
+        clientId: clientId || LOCAL_ORIGIN_ID,
+      })
+      eventSource = new EventSource(`/api/sync/stream?${params.toString()}`)
+      eventSource.onmessage = (event) => {
+        if (!event.data) return
+        try {
+          const parsed = JSON.parse(event.data)
+          handleMessage(parsed, false)
+        } catch {
+          // Ignore malformed SSE message.
+        }
+      }
+    }
+  } catch {
+    eventSource = null
+  }
 
   return () => {
     window.removeEventListener('storage', handleStorage)
     if (channel) {
       try {
         channel.close()
+      } catch {
+        // Ignore close errors.
+      }
+    }
+    if (eventSource) {
+      try {
+        eventSource.close()
       } catch {
         // Ignore close errors.
       }

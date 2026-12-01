@@ -72,11 +72,11 @@ function requestFullscreenSafe() {
       document.documentElement
         .requestFullscreen()
         .then(() => {
-          navigator.keyboard?.lock?.().catch(() => {})
+          navigator.keyboard?.lock?.().catch(() => { })
         })
-        .catch(() => {})
+        .catch(() => { })
     } else if (document.fullscreenElement) {
-      navigator.keyboard?.lock?.().catch(() => {})
+      navigator.keyboard?.lock?.().catch(() => { })
     }
   } catch {
     // Ignore fullscreen errors if unsupported.
@@ -87,7 +87,7 @@ function exitFullscreenSafe() {
   try {
     navigator.keyboard?.unlock?.()
     if (document.fullscreenElement && document.exitFullscreen) {
-      document.exitFullscreen().catch(() => {})
+      document.exitFullscreen().catch(() => { })
     }
   } catch {
     // Ignore fullscreen exit errors.
@@ -144,7 +144,6 @@ function App() {
   const [playerLockPhase, setPlayerLockPhase] = useState('locked') // 'locked' | 'unlocked'
   const [showUnlockModal, setShowUnlockModal] = useState(false)
   const [adminAudioMuted, setAdminAudioMuted] = useState(false)
-  const [sessionStartedAt] = useState(() => Date.now())
 
   // Admin player roster & selected control target ('all' or specific playerId)
   const [playersById, setPlayersById] = useState({})
@@ -160,6 +159,7 @@ function App() {
   const [attempts, setAttempts] = useState(0)
   const [stage2Error, setStage2Error] = useState('')
   const [isShaking, setIsShaking] = useState(false)
+  const [isBadActive, setIsBadActive] = useState(false)
 
   const inputRef = useRef(null)
   const wrongTimerRef = useRef(null)
@@ -211,7 +211,9 @@ function App() {
     const { sessionRole: currentRole, adminAudioMuted: muted } = latestAudioStateRef.current
     if (!shouldPlayLocalAudio(currentRole, muted)) return
 
+    setIsBadActive(true)
     playBadAudio(() => {
+      setIsBadActive(false)
       const latest = latestAudioStateRef.current
       syncAudioForStage(latest.stageView, latest.sessionRole, latest.adminAudioMuted)
     })
@@ -337,8 +339,16 @@ function App() {
   )
 
   const correctCount = KEYHOLE_SLOTS.filter((slot) => Boolean(correctKeys[slot.id])).length
+  const effectiveAdminStage = useMemo(() => {
+    if (sessionRole !== 'admin') return stageView
+    const targetPlayer =
+      activeSelectedTarget === 'all' ? players[0] : playersById[activeSelectedTarget]
+    return targetPlayer ? targetPlayer.stageView : stageView
+  }, [sessionRole, stageView, activeSelectedTarget, players, playersById])
+
   const isGreenTheme =
-    sessionRole !== 'login' && (stageView === 'loading-to-3' || stageView === 'stage3')
+    sessionRole !== 'login' &&
+    (effectiveAdminStage === 'loading-to-3' || effectiveAdminStage === 'stage3')
   const currentDateLabel = isGreenTheme ? '12月25日' : '12月26日'
   const isPlayerLocked = sessionRole === 'player' && playerLockPhase === 'locked'
 
@@ -350,9 +360,11 @@ function App() {
       correctKeys,
       wrongLitId,
       stage1Status,
+      password,
       attempts,
       stage2Error,
       playerLockPhase,
+      isBadActive,
     }),
     [
       playerId,
@@ -361,9 +373,11 @@ function App() {
       correctKeys,
       wrongLitId,
       stage1Status,
+      password,
       attempts,
       stage2Error,
       playerLockPhase,
+      isBadActive,
     ],
   )
 
@@ -452,7 +466,7 @@ function App() {
 
     const handleFullscreenChange = () => {
       if (document.fullscreenElement) {
-        navigator.keyboard?.lock?.().catch(() => {})
+        navigator.keyboard?.lock?.().catch(() => { })
       } else {
         navigator.keyboard?.unlock?.()
         setShowUnlockModal(true)
@@ -483,44 +497,50 @@ function App() {
 
     const heartbeat = window.setInterval(() => {
       publishSyncMessage('PLAYER_STATE', latestSnapshotRef.current, { senderId: playerId })
-    }, 2000)
+    }, 1500)
 
     const handlePageHide = () => {
-      publishSyncMessage('PLAYER_LEAVE', { playerId }, { senderId: playerId })
+      publishSyncMessage('PLAYER_LEAVE', { playerId }, { senderId: playerId, keepalive: true })
     }
 
-    const unsubscribe = subscribeSyncMessages(sessionStartedAt, (event) => {
-      if (event.type === 'ADMIN_PING') {
-        publishSyncMessage('PLAYER_STATE', latestSnapshotRef.current, { senderId: playerId })
-        return
-      }
-
-      const isForMe =
-        !event.targetPlayerId ||
-        event.targetPlayerId === 'all' ||
-        event.targetPlayerId === playerId
-
-      if (!isForMe) return
-
-      if (event.type === 'KEYHOLE_ACTION') {
-        applyKeyholeAction(event.payload.slotId, event.payload.isCorrect)
-      } else if (event.type === 'SET_STAGE') {
-        applySetStage(event.payload.targetView)
-      } else if (event.type === 'TRIGGER_BAD') {
-        triggerBadSequence()
-      } else if (event.type === 'SYNC_CODING_SUBMIT') {
-        applyCodingSubmission(event.payload.code)
-      } else if (event.type === 'SET_LOCK_STATE') {
-        if (event.payload.lockPhase === 'unlocked') {
-          setShowUnlockModal(false)
-          setPlayerLockPhase('unlocked')
-          exitFullscreenSafe()
-        } else {
-          setShowUnlockModal(false)
-          setPlayerLockPhase('locked')
-          requestFullscreenSafe()
+    const unsubscribe = subscribeSyncMessages({
+      role: 'player',
+      clientId: playerId,
+      onMessage: (event) => {
+        if (event.type === 'ADMIN_PING') {
+          publishSyncMessage('PLAYER_STATE', latestSnapshotRef.current, { senderId: playerId })
+          return
         }
-      }
+
+        const isForMe =
+          !event.targetPlayerId ||
+          event.targetPlayerId === 'all' ||
+          event.targetPlayerId === playerId
+
+        if (!isForMe) return
+
+        if (event.type === 'KEYHOLE_ACTION') {
+          applyKeyholeAction(event.payload.slotId, event.payload.isCorrect)
+        } else if (event.type === 'SET_STAGE') {
+          applySetStage(event.payload.targetView)
+        } else if (event.type === 'TRIGGER_BAD') {
+          triggerBadSequence()
+        } else if (event.type === 'SYNC_CODING_INPUT') {
+          setPassword(event.payload.value ?? '')
+        } else if (event.type === 'SYNC_CODING_SUBMIT') {
+          applyCodingSubmission(event.payload.code)
+        } else if (event.type === 'SET_LOCK_STATE') {
+          if (event.payload.lockPhase === 'unlocked') {
+            setShowUnlockModal(false)
+            setPlayerLockPhase('unlocked')
+            exitFullscreenSafe()
+          } else {
+            setShowUnlockModal(false)
+            setPlayerLockPhase('locked')
+            requestFullscreenSafe()
+          }
+        }
+      },
     })
 
     window.addEventListener('pagehide', handlePageHide)
@@ -532,7 +552,6 @@ function App() {
   }, [
     sessionRole,
     playerId,
-    sessionStartedAt,
     applyKeyholeAction,
     applySetStage,
     triggerBadSequence,
@@ -553,10 +572,10 @@ function App() {
 
     const pingInterval = window.setInterval(() => {
       publishSyncMessage('ADMIN_PING')
-    }, 2200)
+    }, 1800)
 
     const pruneInterval = window.setInterval(() => {
-      const cutoff = Date.now() - 6500
+      const cutoff = Date.now() - 5500
       setPlayersById((prev) => {
         let changed = false
         const next = {}
@@ -569,27 +588,31 @@ function App() {
         })
         return changed ? next : prev
       })
-    }, 2000)
+    }, 1500)
 
-    const unsubscribe = subscribeSyncMessages(0, (event) => {
-      if (event.type === 'PLAYER_STATE' && event.payload?.playerId) {
-        const p = event.payload
-        setPlayersById((prev) => ({
-          ...prev,
-          [p.playerId]: {
-            ...p,
-            lastSeenAt: Date.now(),
-          },
-        }))
-      } else if (event.type === 'PLAYER_LEAVE' && event.payload?.playerId) {
-        const leavingId = event.payload.playerId
-        setPlayersById((prev) => {
-          if (!prev[leavingId]) return prev
-          const next = { ...prev }
-          delete next[leavingId]
-          return next
-        })
-      }
+    const unsubscribe = subscribeSyncMessages({
+      role: 'admin',
+      clientId: 'ADMIN',
+      onMessage: (event) => {
+        if (event.type === 'PLAYER_STATE' && event.payload?.playerId) {
+          const p = event.payload
+          setPlayersById((prev) => ({
+            ...prev,
+            [p.playerId]: {
+              ...p,
+              lastSeenAt: Date.now(),
+            },
+          }))
+        } else if (event.type === 'PLAYER_LEAVE' && event.payload?.playerId) {
+          const leavingId = event.payload.playerId
+          setPlayersById((prev) => {
+            if (!prev[leavingId]) return prev
+            const next = { ...prev }
+            delete next[leavingId]
+            return next
+          })
+        }
+      },
     })
 
     return () => {
@@ -635,11 +658,7 @@ function App() {
   // Admin View Stage 1 keyboard shortcuts (c/b/e/s for correct, 1/2/3/4 for wrong).
   useEffect(() => {
     if (sessionRole !== 'admin') return undefined
-
-    const selectedPlayer =
-      activeSelectedTarget === 'all' ? null : playersById[activeSelectedTarget]
-    const viewingStage = selectedPlayer ? selectedPlayer.stageView : stageView
-    if (viewingStage !== 'stage1') return undefined
+    if (effectiveAdminStage !== 'stage1') return undefined
 
     const handleAdminKeys = (event) => {
       if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
@@ -650,7 +669,7 @@ function App() {
       const action = KEY_TO_SLOT_ACTION[pressed]
       if (!action) return
 
-      if (activeSelectedTarget === 'all') {
+      if (activeSelectedTarget === 'all' && players.length === 0) {
         applyKeyholeAction(action.slotId, action.isCorrect)
       } else if (!adminAudioMuted) {
         if (action.isCorrect) {
@@ -665,7 +684,14 @@ function App() {
 
     window.addEventListener('keydown', handleAdminKeys)
     return () => window.removeEventListener('keydown', handleAdminKeys)
-  }, [sessionRole, stageView, activeSelectedTarget, playersById, adminAudioMuted, applyKeyholeAction])
+  }, [
+    sessionRole,
+    effectiveAdminStage,
+    activeSelectedTarget,
+    players.length,
+    adminAudioMuted,
+    applyKeyholeAction,
+  ])
 
   // Update browser tab title by role and stage: 消失的圣诞节 only appears in Stage 1.
   useEffect(() => {
@@ -747,7 +773,7 @@ function App() {
 
   const handleAdminTriggerKeyhole = (slotId, isCorrect, overrideTarget) => {
     const target = overrideTarget ?? activeSelectedTarget
-    if (target === 'all') {
+    if (target === 'all' && players.length === 0) {
       applyKeyholeAction(slotId, isCorrect)
     } else if (!adminAudioMuted) {
       if (isCorrect) {
@@ -775,6 +801,14 @@ function App() {
     publishSyncMessage('TRIGGER_BAD', {}, { targetPlayerId: target })
   }
 
+  const handleAdminSyncCodingInput = (value, overrideTarget) => {
+    const target = overrideTarget ?? activeSelectedTarget
+    if (target === 'all') {
+      setPassword(value)
+    }
+    publishSyncMessage('SYNC_CODING_INPUT', { value }, { targetPlayerId: target })
+  }
+
   const handleAdminSubmitCoding = (code, overrideTarget) => {
     const target = overrideTarget ?? activeSelectedTarget
     if (target === 'all') {
@@ -796,9 +830,8 @@ function App() {
 
   return (
     <div
-      className={`scene ${isGreenTheme ? 'scene-unlocked' : 'scene-locked'} ${
-        isPlayerLocked ? 'is-session-locked' : ''
-      }`}
+      className={`scene ${isGreenTheme ? 'scene-unlocked' : 'scene-locked'} ${isPlayerLocked ? 'is-session-locked' : ''
+        }`}
       onContextMenu={(e) => {
         if (isPlayerLocked) e.preventDefault()
       }}
@@ -844,6 +877,7 @@ function App() {
           correctKeys={correctKeys}
           wrongLitId={wrongLitId}
           stage1Status={stage1Status}
+          password={password}
           attempts={attempts}
           stage2Error={stage2Error}
           adminAudioMuted={adminAudioMuted}
@@ -851,6 +885,7 @@ function App() {
           onTriggerKeyhole={handleAdminTriggerKeyhole}
           onSetStage={handleAdminSetStage}
           onTriggerBad={handleAdminTriggerBad}
+          onSyncCodingInput={handleAdminSyncCodingInput}
           onSubmitCoding={handleAdminSubmitCoding}
           onSetPlayerLock={handleAdminSetPlayerLock}
         />
@@ -858,9 +893,8 @@ function App() {
 
       {sessionRole === 'player' && stageView === 'stage1' && (
         <main
-          className={`gate-card ${stage1Status?.type === 'wrong' ? 'has-error' : ''} ${
-            isShaking ? 'shake' : ''
-          }`}
+          className={`gate-card ${stage1Status?.type === 'wrong' ? 'has-error' : ''} ${isShaking ? 'shake' : ''
+            }`}
           onAnimationEnd={() => setIsShaking(false)}
         >
           <span className="corner corner-tl" aria-hidden="true" />
@@ -878,9 +912,8 @@ function App() {
             <span className="stage-progress">第 1 阶段 • {correctCount}/4</span>
             {stage1Status && (
               <span
-                className={`stage1-feedback ${
-                  stage1Status.type === 'wrong' ? 'is-wrong' : 'is-correct'
-                }`}
+                className={`stage1-feedback ${stage1Status.type === 'wrong' ? 'is-wrong' : 'is-correct'
+                  }`}
                 role="status"
               >
                 {stage1Status.text}
@@ -897,9 +930,8 @@ function App() {
 
       {sessionRole === 'player' && stageView === 'stage2' && (
         <main
-          className={`gate-card stage2-card ${stage2Error ? 'has-error' : ''} ${
-            isShaking ? 'shake' : ''
-          }`}
+          className={`gate-card stage2-card ${stage2Error ? 'has-error' : ''} ${isShaking ? 'shake' : ''
+            }`}
           onAnimationEnd={() => setIsShaking(false)}
         >
           <span className="corner corner-tl" aria-hidden="true" />

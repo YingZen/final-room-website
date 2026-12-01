@@ -1386,6 +1386,12 @@
   color: var(--text-secondary);
 }
 
+.player-card-audio {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  color: #7dd3fc;
+}
+
 .player-card-metrics {
   display: flex;
   align-items: center;

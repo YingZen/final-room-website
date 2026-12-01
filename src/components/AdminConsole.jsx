@@ -17,9 +17,15 @@ const KEY_HINTS = {
   santa: { ok: 'S', bad: '4' },
 }
 
+function getAudioLabel(player) {
+  if (player.isBadActive) return 'Bad.mp3 播放中'
+  if (player.stageView === 'stage3') return 'Victory_audio.mp3'
+  return 'Loop 1 + Loop 2'
+}
+
 /**
  * Full unrestricted Admin Control Console showing all connected players individually
- * and allowing targeted or broadcast control over Stage 1, coding, stages, and audio.
+ * with real-time mirrored stage, keyhole, live typing, and audio state.
  */
 function AdminConsole({
   players,
@@ -29,6 +35,7 @@ function AdminConsole({
   correctKeys,
   wrongLitId,
   stage1Status,
+  password,
   attempts,
   stage2Error,
   adminAudioMuted,
@@ -36,6 +43,7 @@ function AdminConsole({
   onTriggerKeyhole,
   onSetStage,
   onTriggerBad,
+  onSyncCodingInput,
   onSubmitCoding,
   onSetPlayerLock,
 }) {
@@ -43,23 +51,32 @@ function AdminConsole({
 
   const selectedIndex = players.findIndex((p) => p.playerId === selectedTarget)
   const selectedPlayer = selectedIndex >= 0 ? players[selectedIndex] : null
+  // When in "all" mode and players are online, mirror the first active player so Admin always stays in sync.
+  const mirroredPlayer = selectedPlayer || (players.length > 0 ? players[0] : null)
 
-  // Show the selected player's live state when targeting an individual player.
-  const activeStageView = selectedPlayer ? selectedPlayer.stageView : stageView
-  const activeCorrectKeys = selectedPlayer ? selectedPlayer.correctKeys : correctKeys
-  const activeWrongLitId = selectedPlayer ? selectedPlayer.wrongLitId : wrongLitId
-  const activeStage1Status = selectedPlayer ? selectedPlayer.stage1Status : stage1Status
-  const activeAttempts = selectedPlayer ? selectedPlayer.attempts : attempts
-  const activeStage2Error = selectedPlayer ? selectedPlayer.stage2Error : stage2Error
+  const activeStageView = mirroredPlayer ? mirroredPlayer.stageView : stageView
+  const activeCorrectKeys = mirroredPlayer ? mirroredPlayer.correctKeys : correctKeys
+  const activeWrongLitId = mirroredPlayer ? mirroredPlayer.wrongLitId : wrongLitId
+  const activeStage1Status = mirroredPlayer ? mirroredPlayer.stage1Status : stage1Status
+  const activePlayerPassword = mirroredPlayer ? mirroredPlayer.password || '' : password
+  const activeAttempts = mirroredPlayer ? mirroredPlayer.attempts : attempts
+  const activeStage2Error = mirroredPlayer ? mirroredPlayer.stage2Error : stage2Error
 
   const targetLabel = selectedPlayer
     ? `玩家 ${selectedIndex + 1} (${selectedPlayer.playerId})`
     : '全部玩家（广播）'
 
+  const handleRemoteInputChange = (e) => {
+    const val = e.target.value
+    setRemoteCoding(val)
+    onSyncCodingInput(val)
+  }
+
   const handleCodingFormSubmit = (event) => {
     event.preventDefault()
-    if (!remoteCoding.trim()) return
-    onSubmitCoding(remoteCoding)
+    const codeToSend = remoteCoding.trim() ? remoteCoding : activePlayerPassword
+    if (!codeToSend.trim()) return
+    onSubmitCoding(codeToSend)
     setRemoteCoding('')
   }
 
@@ -72,7 +89,7 @@ function AdminConsole({
 
       <div className="admin-console-header">
         <div>
-          <span className="admin-role-badge">管理员控制台 • 未锁定</span>
+          <span className="admin-role-badge">管理员控制台 • 实时双向同步</span>
           <h1 className="admin-console-title">中控管理面板</h1>
         </div>
         <button
@@ -102,7 +119,7 @@ function AdminConsole({
 
         {players.length === 0 ? (
           <p className="admin-empty-players">
-            暂无在线玩家。请在另一个标签页或窗口输入 <code>succs13</code> 进入玩家视图，此处将实时显示每位玩家并可单独控制。
+            暂无在线玩家。请在任意浏览器标签页或设备打开本网站并输入 <code>succs13</code> 进入玩家视图，系统将自动发现并完全同步。
           </p>
         ) : (
           <div className="player-roster-grid">
@@ -135,6 +152,8 @@ function AdminConsole({
                     <div className="player-card-stage">
                       {STAGE_LABELS[player.stageView] || player.stageView}
                     </div>
+
+                    <div className="player-card-audio">{getAudioLabel(player)}</div>
 
                     <div className="player-card-metrics">
                       <span className="player-mini-dots">
@@ -189,8 +208,13 @@ function AdminConsole({
 
       <div className="admin-status-strip">
         <span>
-          当前查看：{selectedPlayer ? `玩家 ${selectedIndex + 1}` : '全局视图'} •{' '}
-          {STAGE_LABELS[activeStageView] || activeStageView}
+          当前同步画面：
+          {selectedPlayer
+            ? `玩家 ${selectedIndex + 1}`
+            : players.length > 0
+              ? '玩家 1（自动镜像）'
+              : '全局视图'}{' '}
+          • {STAGE_LABELS[activeStageView] || activeStageView}
         </span>
         <span>
           日期：
@@ -232,7 +256,7 @@ function AdminConsole({
                 </button>
                 <button
                   type="button"
-                  className={`admin-ctrl-btn is-red`}
+                  className="admin-ctrl-btn is-red"
                   onClick={() => onTriggerKeyhole(slot.id, false)}
                 >
                   [{keys.bad}] 错误
@@ -295,20 +319,22 @@ function AdminConsole({
 
       <section className="admin-section">
         <div className="admin-section-head">
-          <h2>第 2 阶段编码远程控制 → {targetLabel}</h2>
-          <span className="admin-meta-text">尝试次数：{activeAttempts}</span>
+          <h2>第 2 阶段编码同步 → {targetLabel}</h2>
+          <span className="admin-meta-text">
+            玩家实时输入：<code>{activePlayerPassword || '（空）'}</code> • 尝试：{activeAttempts}
+          </span>
         </div>
         <form className="admin-coding-form" onSubmit={handleCodingFormSubmit}>
           <input
             type="text"
             className="password-input admin-remote-input"
             value={remoteCoding}
-            onChange={(e) => setRemoteCoding(e.target.value)}
-            placeholder="输入要发送到目标玩家的编码..."
+            onChange={handleRemoteInputChange}
+            placeholder="实时输入或远程发送编码到玩家端..."
             autoComplete="off"
           />
           <button type="submit" className="admin-action-btn is-primary">
-            发送编码
+            提交编码
           </button>
         </form>
         <div className="admin-preset-row">
