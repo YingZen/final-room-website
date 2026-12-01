@@ -1,13 +1,18 @@
+import { createMqttSyncClient } from './mqttSync'
+
 const CHANNEL_NAME = 'the-lost-christmas-sync'
 const STORAGE_KEY = 'tlc_sync_event'
 
 const LOCAL_ORIGIN_ID = `TAB-${Math.random().toString(36).slice(2, 9)}`
 
+let activeMqttClient = null
+
 /**
- * Publishes a sync message across:
- * 1) Server SSE relay (/api/sync/publish) for cross-browser / cross-device sync
- * 2) BroadcastChannel for instant same-browser multi-tab sync
- * 3) localStorage event fallback
+ * Publishes a sync message across all available transports:
+ * 1) Cloud WSS MQTT broker (cross-device over the internet: phone ↔ laptop)
+ * 2) Server SSE relay (/api/sync/publish when running Vite dev/preview)
+ * 3) BroadcastChannel (same-browser tabs)
+ * 4) localStorage fallback
  */
 export function publishSyncMessage(type, payload = {}, options = {}) {
   const message = {
@@ -18,6 +23,10 @@ export function publishSyncMessage(type, payload = {}, options = {}) {
     senderId: options.senderId ?? null,
     originClientId: LOCAL_ORIGIN_ID,
     payload,
+  }
+
+  if (activeMqttClient) {
+    activeMqttClient.publish(message)
   }
 
   try {
@@ -46,17 +55,23 @@ export function publishSyncMessage(type, payload = {}, options = {}) {
       }).catch(() => {})
     }
   } catch {
-    // Ignore network errors when running on pure static hosting without relay.
+    // Ignore network errors on static hosts without /api/sync.
   }
 
   return message.id
 }
 
 /**
- * Subscribes to live sync messages from SSE, BroadcastChannel, and localStorage.
+ * Subscribes to live sync messages from Cloud WSS MQTT, SSE, BroadcastChannel, and localStorage.
  * Deduplicates across transports by message ID and ignores self-echoes.
  */
-export function subscribeSyncMessages({ role = 'unknown', clientId = '', onMessage }) {
+export function subscribeSyncMessages({
+  role = 'unknown',
+  clientId = '',
+  onMessage,
+  onConnect,
+  onStatusChange,
+}) {
   const seenIds = new Set()
   const subscribedAt = Date.now()
 
@@ -73,6 +88,13 @@ export function subscribeSyncMessages({ role = 'unknown', clientId = '', onMessa
     }
     onMessage(raw)
   }
+
+  const mqttClient = createMqttSyncClient({
+    onMessage: (msg) => handleMessage(msg, false),
+    onConnect,
+    onStatusChange,
+  })
+  activeMqttClient = mqttClient
 
   let channel = null
   try {
@@ -121,6 +143,10 @@ export function subscribeSyncMessages({ role = 'unknown', clientId = '', onMessa
 
   return () => {
     window.removeEventListener('storage', handleStorage)
+    if (activeMqttClient === mqttClient) {
+      activeMqttClient = null
+    }
+    mqttClient.destroy()
     if (channel) {
       try {
         channel.close()

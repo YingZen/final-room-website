@@ -148,6 +148,7 @@ function App() {
   // Admin player roster & selected control target ('all' or specific playerId)
   const [playersById, setPlayersById] = useState({})
   const [selectedTarget, setSelectedTarget] = useState('all')
+  const [cloudSyncStatus, setCloudSyncStatus] = useState('connecting')
 
   const [stageView, setStageView] = useState('stage1')
   const [correctKeys, setCorrectKeys] = useState({})
@@ -506,6 +507,9 @@ function App() {
     const unsubscribe = subscribeSyncMessages({
       role: 'player',
       clientId: playerId,
+      onConnect: () => {
+        publishSyncMessage('PLAYER_STATE', latestSnapshotRef.current, { senderId: playerId })
+      },
       onMessage: (event) => {
         if (event.type === 'ADMIN_PING') {
           publishSyncMessage('PLAYER_STATE', latestSnapshotRef.current, { senderId: playerId })
@@ -572,10 +576,10 @@ function App() {
 
     const pingInterval = window.setInterval(() => {
       publishSyncMessage('ADMIN_PING')
-    }, 1800)
+    }, 2000)
 
     const pruneInterval = window.setInterval(() => {
-      const cutoff = Date.now() - 5500
+      const cutoff = Date.now() - 8000
       setPlayersById((prev) => {
         let changed = false
         const next = {}
@@ -588,11 +592,15 @@ function App() {
         })
         return changed ? next : prev
       })
-    }, 1500)
+    }, 2000)
 
     const unsubscribe = subscribeSyncMessages({
       role: 'admin',
       clientId: 'ADMIN',
+      onStatusChange: setCloudSyncStatus,
+      onConnect: () => {
+        publishSyncMessage('ADMIN_PING')
+      },
       onMessage: (event) => {
         if (event.type === 'PLAYER_STATE' && event.payload?.playerId) {
           const p = event.payload
@@ -871,6 +879,7 @@ function App() {
       {sessionRole === 'admin' && (
         <AdminConsole
           players={players}
+          cloudSyncStatus={cloudSyncStatus}
           selectedTarget={activeSelectedTarget}
           onSelectTarget={setSelectedTarget}
           stageView={stageView}

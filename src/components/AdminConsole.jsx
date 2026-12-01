@@ -29,6 +29,7 @@ function getAudioLabel(player) {
  */
 function AdminConsole({
   players,
+  cloudSyncStatus,
   selectedTarget,
   onSelectTarget,
   stageView,
@@ -89,7 +90,10 @@ function AdminConsole({
 
       <div className="admin-console-header">
         <div>
-          <span className="admin-role-badge">管理员控制台 • 实时双向同步</span>
+          <span className="admin-role-badge">
+            管理员控制台 •{' '}
+            {cloudSyncStatus === 'connected' ? '跨设备云端已连接' : '跨设备云端连接中...'}
+          </span>
           <h1 className="admin-console-title">中控管理面板</h1>
         </div>
         <button
