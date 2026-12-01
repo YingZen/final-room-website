@@ -1,0 +1,1011 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import './App.css'
+import AdminConsole from './components/AdminConsole'
+import AdminLockGate from './components/AdminLockGate'
+import CodingMatrix from './components/CodingMatrix'
+import KeyholeRow from './components/KeyholeRow'
+import StageLoader from './components/StageLoader'
+import { KEYHOLE_SLOTS } from './constants/keyholes'
+import { publishSyncMessage, subscribeSyncMessages } from './utils/gameSync'
+import {
+  playBadAudio,
+  playSlotCorrectSound,
+  playWrongKeySound,
+  preloadAllAudio,
+  primeVictoryAudio,
+  startBackgroundLoops,
+  startVictoryAudio,
+  stopAllSlotSounds,
+  stopBackgroundLoops,
+  stopVictoryAudio,
+} from './utils/soundEffects'
+
+const VALID_CODING_COMBINATIONS = new Set([
+  'milkandcookies',
+  'milkcookiesand',
+  'andmilkcookies',
+  'andcookiesmilk',
+  'cookiesandmilk',
+  'cookiesmilkand',
+])
+
+const KEY_TO_SLOT_ACTION = {
+  c: { slotId: 'core', isCorrect: true },
+  1: { slotId: 'core', isCorrect: false },
+  b: { slotId: 'bell', isCorrect: true },
+  2: { slotId: 'bell', isCorrect: false },
+  e: { slotId: 'energy', isCorrect: true },
+  3: { slotId: 'energy', isCorrect: false },
+  s: { slotId: 'santa', isCorrect: true },
+  4: { slotId: 'santa', isCorrect: false },
+}
+
+const SLOT_LABELS = Object.fromEntries(KEYHOLE_SLOTS.map((slot) => [slot.id, slot.label]))
+
+// Deterministic celebratory sparks for Stage 3.
+const CELEBRATION_SPARKS = Array.from({ length: 24 }, (_, index) => {
+  const angle = (index / 24) * Math.PI * 2
+  const distance = 90 + (index % 4) * 45
+  const tx = `${Math.round(Math.cos(angle) * distance)}px`
+  const ty = `${Math.round(Math.sin(angle) * distance)}px`
+  const delay = `${((index % 6) * 0.06).toFixed(2)}s`
+  const colors = ['#22ee77', '#facc15', '#38bdf8', '#f87171', '#fef08a']
+
+  return {
+    id: index,
+    tx,
+    ty,
+    delay,
+    size: 5 + (index % 4) * 2,
+    color: colors[index % colors.length],
+  }
+})
+
+function isValidCoding(value) {
+  const normalized = value.toLowerCase().replace(/[^a-z0-9]/g, '')
+  return VALID_CODING_COMBINATIONS.has(normalized)
+}
+
+function requestFullscreenSafe() {
+  try {
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      document.documentElement
+        .requestFullscreen()
+        .then(() => {
+          navigator.keyboard?.lock?.().catch(() => {})
+        })
+        .catch(() => {})
+    } else if (document.fullscreenElement) {
+      navigator.keyboard?.lock?.().catch(() => {})
+    }
+  } catch {
+    // Ignore fullscreen errors if unsupported.
+  }
+}
+
+function exitFullscreenSafe() {
+  try {
+    navigator.keyboard?.unlock?.()
+    if (document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {})
+    }
+  } catch {
+    // Ignore fullscreen exit errors.
+  }
+}
+
+function LockIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="4" y="11" width="16" height="10" rx="2" stroke="currentColor" strokeWidth="1.8" />
+      <path
+        d="M8 11V7a4 4 0 1 1 8 0v4"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
+
+function EyeIcon({ visible }) {
+  if (visible) {
+    return (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path
+          d="M3 3l18 18M10.58 10.58a2 2 0 0 0 2.84 2.84M9.88 5.09A9.77 9.77 0 0 1 12 4.8c5.2 0 9.27 3.6 10.5 7.2a10.9 10.9 0 0 1-3.17 4.54M6.61 6.61A11.1 11.1 0 0 0 1.5 12c1.23 3.6 5.3 7.2 10.5 7.2 1.62 0 3.14-.35 4.5-.97"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    )
+  }
+
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M1.5 12C2.73 8.4 6.8 4.8 12 4.8s9.27 3.6 10.5 7.2c-1.23 3.6-5.3 7.2-10.5 7.2S2.73 15.6 1.5 12Z"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinejoin="round"
+      />
+      <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="1.7" />
+    </svg>
+  )
+}
+
+function App() {
+  // Always starts at login whenever the site is opened or refreshed.
+  const [sessionRole, setSessionRole] = useState('login') // 'login' | 'admin' | 'player'
+  const [playerId] = useState(() => `P-${Math.random().toString(36).slice(2, 6).toUpperCase()}`)
+  const [playerJoinedAt, setPlayerJoinedAt] = useState(0)
+  const [playerLockPhase, setPlayerLockPhase] = useState('locked') // 'locked' | 'unlocked'
+  const [showUnlockModal, setShowUnlockModal] = useState(false)
+  const [adminAudioMuted, setAdminAudioMuted] = useState(false)
+  const [sessionStartedAt] = useState(() => Date.now())
+
+  // Admin player roster & selected control target ('all' or specific playerId)
+  const [playersById, setPlayersById] = useState({})
+  const [selectedTarget, setSelectedTarget] = useState('all')
+
+  const [stageView, setStageView] = useState('stage1')
+  const [correctKeys, setCorrectKeys] = useState({})
+  const [wrongLitId, setWrongLitId] = useState(null)
+  const [stage1Status, setStage1Status] = useState(null)
+
+  const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [attempts, setAttempts] = useState(0)
+  const [stage2Error, setStage2Error] = useState('')
+  const [isShaking, setIsShaking] = useState(false)
+
+  const inputRef = useRef(null)
+  const wrongTimerRef = useRef(null)
+  const stageTimerRef = useRef(null)
+  const badBufferRef = useRef('')
+  const latestAudioStateRef = useRef({ stageView, sessionRole, adminAudioMuted })
+
+  useEffect(() => {
+    latestAudioStateRef.current = { stageView, sessionRole, adminAudioMuted }
+  }, [stageView, sessionRole, adminAudioMuted])
+
+  const players = useMemo(
+    () => Object.values(playersById).sort((a, b) => a.joinedAt - b.joinedAt),
+    [playersById],
+  )
+
+  const activeSelectedTarget = useMemo(() => {
+    if (selectedTarget === 'all') return 'all'
+    return playersById[selectedTarget] ? selectedTarget : 'all'
+  }, [selectedTarget, playersById])
+
+  const shouldPlayLocalAudio = useCallback((role, isAdminMuted) => {
+    if (role === 'login') return false
+    if (role === 'admin' && isAdminMuted) return false
+    return true
+  }, [])
+
+  const syncAudioForStage = useCallback(
+    (view, role, isAdminMuted) => {
+      preloadAllAudio()
+      if (!shouldPlayLocalAudio(role, isAdminMuted)) {
+        stopVictoryAudio()
+        stopBackgroundLoops()
+        stopAllSlotSounds()
+        return
+      }
+      if (view === 'stage3') {
+        stopBackgroundLoops()
+        startVictoryAudio()
+      } else {
+        stopVictoryAudio()
+        startBackgroundLoops()
+      }
+    },
+    [shouldPlayLocalAudio],
+  )
+
+  const triggerBadSequence = useCallback(() => {
+    const { sessionRole: currentRole, adminAudioMuted: muted } = latestAudioStateRef.current
+    if (!shouldPlayLocalAudio(currentRole, muted)) return
+
+    playBadAudio(() => {
+      const latest = latestAudioStateRef.current
+      syncAudioForStage(latest.stageView, latest.sessionRole, latest.adminAudioMuted)
+    })
+  }, [shouldPlayLocalAudio, syncAudioForStage])
+
+  const triggerShake = useCallback(() => {
+    setIsShaking(false)
+    requestAnimationFrame(() => {
+      setIsShaking(true)
+    })
+  }, [])
+
+  const applyKeyholeAction = useCallback(
+    (slotId, isCorrect) => {
+      const slotName = SLOT_LABELS[slotId]
+      if (!slotName) return
+
+      const { sessionRole: role, adminAudioMuted: muted } = latestAudioStateRef.current
+      const canPlay = shouldPlayLocalAudio(role, muted)
+
+      if (isCorrect) {
+        if (canPlay) playSlotCorrectSound(slotId)
+        setWrongLitId((prev) => (prev === slotId ? null : prev))
+
+        setCorrectKeys((prev) => {
+          if (prev[slotId]) {
+            setStage1Status({ type: 'correct', text: `${slotName} 已点亮` })
+            return prev
+          }
+
+          const next = { ...prev, [slotId]: true }
+          const nextCount = KEYHOLE_SLOTS.filter((slot) => Boolean(next[slot.id])).length
+          setStage1Status({ type: 'correct', text: `${slotName} 正确 (${nextCount}/4)` })
+
+          if (nextCount === KEYHOLE_SLOTS.length) {
+            if (stageTimerRef.current) window.clearTimeout(stageTimerRef.current)
+            stageTimerRef.current = window.setTimeout(() => {
+              setStageView('loading-to-2')
+            }, 900)
+          }
+
+          return next
+        })
+      } else {
+        if (canPlay) playWrongKeySound()
+        setWrongLitId(null)
+        requestAnimationFrame(() => {
+          setWrongLitId(slotId)
+        })
+        if (wrongTimerRef.current) window.clearTimeout(wrongTimerRef.current)
+        wrongTimerRef.current = window.setTimeout(() => {
+          setWrongLitId(null)
+        }, 780)
+        setStage1Status({ type: 'wrong', text: `${slotName} 错误` })
+        triggerShake()
+      }
+    },
+    [shouldPlayLocalAudio, triggerShake],
+  )
+
+  const applySetStage = useCallback(
+    (targetView) => {
+      if (stageTimerRef.current) window.clearTimeout(stageTimerRef.current)
+      if (wrongTimerRef.current) window.clearTimeout(wrongTimerRef.current)
+
+      if (targetView === 'stage1') {
+        setCorrectKeys({})
+        setWrongLitId(null)
+        setStage1Status(null)
+        setPassword('')
+        setStage2Error('')
+        setAttempts(0)
+      }
+
+      if (targetView === 'stage3') {
+        const { sessionRole: role, adminAudioMuted: muted } = latestAudioStateRef.current
+        if (shouldPlayLocalAudio(role, muted)) {
+          startVictoryAudio()
+        }
+      }
+
+      setStageView(targetView)
+    },
+    [shouldPlayLocalAudio],
+  )
+
+  const applyCodingSubmission = useCallback(
+    (rawCode) => {
+      const candidate = rawCode.trim()
+      if (!candidate) {
+        setStage2Error('请输入编码。')
+        triggerShake()
+        inputRef.current?.focus()
+        return
+      }
+
+      if (isValidCoding(candidate)) {
+        if (
+          shouldPlayLocalAudio(
+            latestAudioStateRef.current.sessionRole,
+            latestAudioStateRef.current.adminAudioMuted,
+          )
+        ) {
+          primeVictoryAudio()
+        }
+        setStage2Error('')
+        setStageView('loading-to-3')
+        return
+      }
+
+      setAttempts((prev) => {
+        const nextAttempts = prev + 1
+        setStage2Error(`编码错误，请重试（第 ${nextAttempts} 次）。`)
+        return nextAttempts
+      })
+      if (/\bbad\b/i.test(candidate)) {
+        triggerBadSequence()
+      }
+      triggerShake()
+      inputRef.current?.focus()
+    },
+    [shouldPlayLocalAudio, triggerBadSequence, triggerShake],
+  )
+
+  const correctCount = KEYHOLE_SLOTS.filter((slot) => Boolean(correctKeys[slot.id])).length
+  const isGreenTheme =
+    sessionRole !== 'login' && (stageView === 'loading-to-3' || stageView === 'stage3')
+  const currentDateLabel = isGreenTheme ? '12月25日' : '12月26日'
+  const isPlayerLocked = sessionRole === 'player' && playerLockPhase === 'locked'
+
+  const playerStateSnapshot = useMemo(
+    () => ({
+      playerId,
+      joinedAt: playerJoinedAt,
+      stageView,
+      correctKeys,
+      wrongLitId,
+      stage1Status,
+      attempts,
+      stage2Error,
+      playerLockPhase,
+    }),
+    [
+      playerId,
+      playerJoinedAt,
+      stageView,
+      correctKeys,
+      wrongLitId,
+      stage1Status,
+      attempts,
+      stage2Error,
+      playerLockPhase,
+    ],
+  )
+
+  const latestSnapshotRef = useRef(playerStateSnapshot)
+  useEffect(() => {
+    latestSnapshotRef.current = playerStateSnapshot
+  }, [playerStateSnapshot])
+
+  // Keep stage-appropriate audio active for active roles.
+  useEffect(() => {
+    syncAudioForStage(stageView, sessionRole, adminAudioMuted)
+
+    if (sessionRole === 'login') return undefined
+
+    const handleInteraction = () => {
+      syncAudioForStage(stageView, sessionRole, adminAudioMuted)
+    }
+
+    const handleVisibility = () => {
+      if (!document.hidden) {
+        syncAudioForStage(stageView, sessionRole, adminAudioMuted)
+      }
+    }
+
+    window.addEventListener('pointerdown', handleInteraction, { passive: true })
+    window.addEventListener('mousedown', handleInteraction, { passive: true })
+    window.addEventListener('click', handleInteraction, { passive: true })
+    window.addEventListener('keydown', handleInteraction)
+    document.addEventListener('visibilitychange', handleVisibility)
+
+    return () => {
+      window.removeEventListener('pointerdown', handleInteraction)
+      window.removeEventListener('mousedown', handleInteraction)
+      window.removeEventListener('click', handleInteraction)
+      window.removeEventListener('keydown', handleInteraction)
+      document.removeEventListener('visibilitychange', handleVisibility)
+    }
+  }, [stageView, sessionRole, adminAudioMuted, syncAudioForStage])
+
+  // Player View lockscreen enforcement: block ALL keyboard input in Stage 1, and block shortcuts/functions everywhere.
+  useEffect(() => {
+    if (!isPlayerLocked) return undefined
+
+    const blockedNavigationKeys = new Set([
+      'Tab',
+      'ContextMenu',
+      'BrowserBack',
+      'BrowserForward',
+      'BrowserRefresh',
+      'BrowserStop',
+      'BrowserSearch',
+      'BrowserFavorites',
+      'BrowserHome',
+      'Home',
+      'End',
+      'PageUp',
+      'PageDown',
+      'Insert',
+      'PrintScreen',
+      'Help',
+    ])
+
+    const handleGlobalKeys = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setShowUnlockModal(true)
+        return
+      }
+
+      // In Player View Stage 1, block ALL keyboard input (typing, shortcuts, and function keys).
+      if (!showUnlockModal && stageView === 'stage1') {
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
+
+      const isFunctionKey = /^F\d{1,2}$/.test(event.key)
+      const hasModifier = event.ctrlKey || event.metaKey || event.altKey
+
+      if (hasModifier || isFunctionKey || blockedNavigationKeys.has(event.key)) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+    }
+
+    const handleFullscreenChange = () => {
+      if (document.fullscreenElement) {
+        navigator.keyboard?.lock?.().catch(() => {})
+      } else {
+        navigator.keyboard?.unlock?.()
+        setShowUnlockModal(true)
+      }
+    }
+
+    const handleBeforeUnload = (event) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+
+    window.addEventListener('keydown', handleGlobalKeys, { capture: true })
+    document.addEventListener('fullscreenchange', handleFullscreenChange)
+    window.addEventListener('beforeunload', handleBeforeUnload)
+
+    return () => {
+      window.removeEventListener('keydown', handleGlobalKeys, { capture: true })
+      document.removeEventListener('fullscreenchange', handleFullscreenChange)
+      window.removeEventListener('beforeunload', handleBeforeUnload)
+    }
+  }, [isPlayerLocked, showUnlockModal, stageView])
+
+  // Player View: broadcast state changes, heartbeat, and handle targeted/broadcast Admin commands.
+  useEffect(() => {
+    if (sessionRole !== 'player') return undefined
+
+    publishSyncMessage('PLAYER_STATE', latestSnapshotRef.current, { senderId: playerId })
+
+    const heartbeat = window.setInterval(() => {
+      publishSyncMessage('PLAYER_STATE', latestSnapshotRef.current, { senderId: playerId })
+    }, 2000)
+
+    const handlePageHide = () => {
+      publishSyncMessage('PLAYER_LEAVE', { playerId }, { senderId: playerId })
+    }
+
+    const unsubscribe = subscribeSyncMessages(sessionStartedAt, (event) => {
+      if (event.type === 'ADMIN_PING') {
+        publishSyncMessage('PLAYER_STATE', latestSnapshotRef.current, { senderId: playerId })
+        return
+      }
+
+      const isForMe =
+        !event.targetPlayerId ||
+        event.targetPlayerId === 'all' ||
+        event.targetPlayerId === playerId
+
+      if (!isForMe) return
+
+      if (event.type === 'KEYHOLE_ACTION') {
+        applyKeyholeAction(event.payload.slotId, event.payload.isCorrect)
+      } else if (event.type === 'SET_STAGE') {
+        applySetStage(event.payload.targetView)
+      } else if (event.type === 'TRIGGER_BAD') {
+        triggerBadSequence()
+      } else if (event.type === 'SYNC_CODING_SUBMIT') {
+        applyCodingSubmission(event.payload.code)
+      } else if (event.type === 'SET_LOCK_STATE') {
+        if (event.payload.lockPhase === 'unlocked') {
+          setShowUnlockModal(false)
+          setPlayerLockPhase('unlocked')
+          exitFullscreenSafe()
+        } else {
+          setShowUnlockModal(false)
+          setPlayerLockPhase('locked')
+          requestFullscreenSafe()
+        }
+      }
+    })
+
+    window.addEventListener('pagehide', handlePageHide)
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide)
+      window.clearInterval(heartbeat)
+      unsubscribe()
+    }
+  }, [
+    sessionRole,
+    playerId,
+    sessionStartedAt,
+    applyKeyholeAction,
+    applySetStage,
+    triggerBadSequence,
+    applyCodingSubmission,
+  ])
+
+  // Publish updated Player state immediately whenever it changes.
+  useEffect(() => {
+    if (sessionRole !== 'player') return
+    publishSyncMessage('PLAYER_STATE', playerStateSnapshot, { senderId: playerId })
+  }, [sessionRole, playerId, playerStateSnapshot])
+
+  // Admin View: discover and track individual players + prune disconnected tabs.
+  useEffect(() => {
+    if (sessionRole !== 'admin') return undefined
+
+    publishSyncMessage('ADMIN_PING')
+
+    const pingInterval = window.setInterval(() => {
+      publishSyncMessage('ADMIN_PING')
+    }, 2200)
+
+    const pruneInterval = window.setInterval(() => {
+      const cutoff = Date.now() - 6500
+      setPlayersById((prev) => {
+        let changed = false
+        const next = {}
+        Object.entries(prev).forEach(([id, info]) => {
+          if (info.lastSeenAt >= cutoff) {
+            next[id] = info
+          } else {
+            changed = true
+          }
+        })
+        return changed ? next : prev
+      })
+    }, 2000)
+
+    const unsubscribe = subscribeSyncMessages(0, (event) => {
+      if (event.type === 'PLAYER_STATE' && event.payload?.playerId) {
+        const p = event.payload
+        setPlayersById((prev) => ({
+          ...prev,
+          [p.playerId]: {
+            ...p,
+            lastSeenAt: Date.now(),
+          },
+        }))
+      } else if (event.type === 'PLAYER_LEAVE' && event.payload?.playerId) {
+        const leavingId = event.payload.playerId
+        setPlayersById((prev) => {
+          if (!prev[leavingId]) return prev
+          const next = { ...prev }
+          delete next[leavingId]
+          return next
+        })
+      }
+    })
+
+    return () => {
+      window.clearInterval(pingInterval)
+      window.clearInterval(pruneInterval)
+      unsubscribe()
+    }
+  }, [sessionRole])
+
+  // Global keyboard sequence detector for "bad" (Stage 3 or Admin Stage 1 outside inputs).
+  useEffect(() => {
+    if (sessionRole === 'login' || showUnlockModal) return undefined
+    if (sessionRole === 'player' && stageView === 'stage1') return undefined
+
+    const handleBadKeySequence = (event) => {
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
+      const targetTag = event.target?.tagName
+      if (targetTag === 'INPUT' || targetTag === 'TEXTAREA') {
+        badBufferRef.current = ''
+        return
+      }
+
+      if (event.key.length !== 1) return
+      const nextBuffer = (badBufferRef.current + event.key.toLowerCase()).slice(-3)
+      badBufferRef.current = nextBuffer
+      if (nextBuffer === 'bad') {
+        badBufferRef.current = ''
+        if (sessionRole === 'admin') {
+          if (activeSelectedTarget === 'all') {
+            triggerBadSequence()
+          }
+          publishSyncMessage('TRIGGER_BAD', {}, { targetPlayerId: activeSelectedTarget })
+        } else {
+          triggerBadSequence()
+        }
+      }
+    }
+
+    window.addEventListener('keydown', handleBadKeySequence)
+    return () => window.removeEventListener('keydown', handleBadKeySequence)
+  }, [sessionRole, showUnlockModal, stageView, activeSelectedTarget, triggerBadSequence])
+
+  // Admin View Stage 1 keyboard shortcuts (c/b/e/s for correct, 1/2/3/4 for wrong).
+  useEffect(() => {
+    if (sessionRole !== 'admin') return undefined
+
+    const selectedPlayer =
+      activeSelectedTarget === 'all' ? null : playersById[activeSelectedTarget]
+    const viewingStage = selectedPlayer ? selectedPlayer.stageView : stageView
+    if (viewingStage !== 'stage1') return undefined
+
+    const handleAdminKeys = (event) => {
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
+      const targetTag = event.target?.tagName
+      if (targetTag === 'INPUT' || targetTag === 'TEXTAREA') return
+
+      const pressed = event.key.toLowerCase()
+      const action = KEY_TO_SLOT_ACTION[pressed]
+      if (!action) return
+
+      if (activeSelectedTarget === 'all') {
+        applyKeyholeAction(action.slotId, action.isCorrect)
+      } else if (!adminAudioMuted) {
+        if (action.isCorrect) {
+          playSlotCorrectSound(action.slotId)
+        } else {
+          playWrongKeySound()
+        }
+      }
+
+      publishSyncMessage('KEYHOLE_ACTION', action, { targetPlayerId: activeSelectedTarget })
+    }
+
+    window.addEventListener('keydown', handleAdminKeys)
+    return () => window.removeEventListener('keydown', handleAdminKeys)
+  }, [sessionRole, stageView, activeSelectedTarget, playersById, adminAudioMuted, applyKeyholeAction])
+
+  // Update browser tab title by role and stage: 消失的圣诞节 only appears in Stage 1.
+  useEffect(() => {
+    if (sessionRole === 'login') {
+      document.title = '系统登录 | 12月26日'
+    } else if (sessionRole === 'admin') {
+      document.title = '管理员控制台 | 12月26日'
+    } else if (stageView === 'stage1') {
+      document.title = '消失的圣诞节 | 12月26日'
+    } else if (stageView === 'loading-to-2' || stageView === 'stage2') {
+      document.title = '编码终端 | 12月26日'
+    } else {
+      document.title = '圣诞节已恢复 | 12月25日'
+    }
+  }, [sessionRole, stageView])
+
+  // Focus Stage 2 input upon entry (when unlock modal isn't covering it).
+  useEffect(() => {
+    if (sessionRole === 'player' && !showUnlockModal && stageView === 'stage2') {
+      inputRef.current?.focus()
+    }
+  }, [sessionRole, showUnlockModal, stageView])
+
+  // Handle inter-stage loading transitions.
+  useEffect(() => {
+    if (sessionRole === 'login') return undefined
+
+    if (stageView === 'loading-to-2') {
+      const timer = window.setTimeout(() => {
+        setStageView('stage2')
+      }, 2100)
+      return () => window.clearTimeout(timer)
+    }
+    if (stageView === 'loading-to-3') {
+      const timer = window.setTimeout(() => {
+        if (shouldPlayLocalAudio(sessionRole, adminAudioMuted)) {
+          startVictoryAudio()
+        }
+        setStageView('stage3')
+      }, 2200)
+      return () => window.clearTimeout(timer)
+    }
+    return undefined
+  }, [sessionRole, stageView, adminAudioMuted, shouldPlayLocalAudio])
+
+  // Cleanup active timers on unmount.
+  useEffect(() => {
+    return () => {
+      if (wrongTimerRef.current) window.clearTimeout(wrongTimerRef.current)
+      if (stageTimerRef.current) window.clearTimeout(stageTimerRef.current)
+    }
+  }, [])
+
+  const handleLoginAdmin = () => {
+    exitFullscreenSafe()
+    setSessionRole('admin')
+    syncAudioForStage(stageView, 'admin', adminAudioMuted)
+  }
+
+  const handleLoginPlayer = () => {
+    requestFullscreenSafe()
+    setPlayerJoinedAt(Date.now())
+    setPlayerLockPhase('locked')
+    setShowUnlockModal(false)
+    setSessionRole('player')
+    syncAudioForStage(stageView, 'player', adminAudioMuted)
+  }
+
+  const handleUnlockPlayer = () => {
+    setShowUnlockModal(false)
+    setPlayerLockPhase('unlocked')
+    exitFullscreenSafe()
+  }
+
+  const handleCancelUnlock = () => {
+    setShowUnlockModal(false)
+    requestFullscreenSafe()
+  }
+
+  const handleAdminTriggerKeyhole = (slotId, isCorrect, overrideTarget) => {
+    const target = overrideTarget ?? activeSelectedTarget
+    if (target === 'all') {
+      applyKeyholeAction(slotId, isCorrect)
+    } else if (!adminAudioMuted) {
+      if (isCorrect) {
+        playSlotCorrectSound(slotId)
+      } else {
+        playWrongKeySound()
+      }
+    }
+    publishSyncMessage('KEYHOLE_ACTION', { slotId, isCorrect }, { targetPlayerId: target })
+  }
+
+  const handleAdminSetStage = (targetView, overrideTarget) => {
+    const target = overrideTarget ?? activeSelectedTarget
+    if (target === 'all') {
+      applySetStage(targetView)
+    }
+    publishSyncMessage('SET_STAGE', { targetView }, { targetPlayerId: target })
+  }
+
+  const handleAdminTriggerBad = (overrideTarget) => {
+    const target = overrideTarget ?? activeSelectedTarget
+    if (target === 'all') {
+      triggerBadSequence()
+    }
+    publishSyncMessage('TRIGGER_BAD', {}, { targetPlayerId: target })
+  }
+
+  const handleAdminSubmitCoding = (code, overrideTarget) => {
+    const target = overrideTarget ?? activeSelectedTarget
+    if (target === 'all') {
+      applyCodingSubmission(code)
+    }
+    publishSyncMessage('SYNC_CODING_SUBMIT', { code }, { targetPlayerId: target })
+  }
+
+  const handleAdminSetPlayerLock = (targetPlayerId, lockPhase) => {
+    publishSyncMessage('SET_LOCK_STATE', { lockPhase }, { targetPlayerId })
+  }
+
+  const handleSubmitStage2 = (event) => {
+    event.preventDefault()
+    if (showUnlockModal) return
+    syncAudioForStage(stageView, sessionRole, adminAudioMuted)
+    applyCodingSubmission(password)
+  }
+
+  return (
+    <div
+      className={`scene ${isGreenTheme ? 'scene-unlocked' : 'scene-locked'} ${
+        isPlayerLocked ? 'is-session-locked' : ''
+      }`}
+      onContextMenu={(e) => {
+        if (isPlayerLocked) e.preventDefault()
+      }}
+      onDragStart={(e) => {
+        if (isPlayerLocked) e.preventDefault()
+      }}
+    >
+      <CodingMatrix theme={isGreenTheme ? 'green' : 'red'} />
+      <div className="vignette" aria-hidden="true" />
+      <div className="scanlines" aria-hidden="true" />
+
+      {sessionRole === 'player' && playerLockPhase === 'unlocked' && (
+        <div className="admin-unlocked-banner" role="status">
+          已解锁 — 刷新网页即可重新开始
+        </div>
+      )}
+
+      <div className={`status-pill ${isGreenTheme ? 'unlocked' : ''}`} role="status">
+        <span className={`status-dot ${isGreenTheme ? 'unlocked' : ''}`} aria-hidden="true" />
+        <span>
+          {sessionRole === 'login'
+            ? '系统登录'
+            : sessionRole === 'admin'
+              ? `管理员模式 • 在线玩家 ${players.length}`
+              : currentDateLabel}
+        </span>
+      </div>
+
+      {sessionRole === 'login' && (
+        <AdminLockGate
+          mode="login"
+          onLoginAdmin={handleLoginAdmin}
+          onLoginPlayer={handleLoginPlayer}
+        />
+      )}
+
+      {sessionRole === 'admin' && (
+        <AdminConsole
+          players={players}
+          selectedTarget={activeSelectedTarget}
+          onSelectTarget={setSelectedTarget}
+          stageView={stageView}
+          correctKeys={correctKeys}
+          wrongLitId={wrongLitId}
+          stage1Status={stage1Status}
+          attempts={attempts}
+          stage2Error={stage2Error}
+          adminAudioMuted={adminAudioMuted}
+          onToggleAdminAudio={() => setAdminAudioMuted((prev) => !prev)}
+          onTriggerKeyhole={handleAdminTriggerKeyhole}
+          onSetStage={handleAdminSetStage}
+          onTriggerBad={handleAdminTriggerBad}
+          onSubmitCoding={handleAdminSubmitCoding}
+          onSetPlayerLock={handleAdminSetPlayerLock}
+        />
+      )}
+
+      {sessionRole === 'player' && stageView === 'stage1' && (
+        <main
+          className={`gate-card ${stage1Status?.type === 'wrong' ? 'has-error' : ''} ${
+            isShaking ? 'shake' : ''
+          }`}
+          onAnimationEnd={() => setIsShaking(false)}
+        >
+          <span className="corner corner-tl" aria-hidden="true" />
+          <span className="corner corner-tr" aria-hidden="true" />
+          <span className="corner corner-bl" aria-hidden="true" />
+          <span className="corner corner-br" aria-hidden="true" />
+
+          <h1 className="title">
+            消失的<em>圣诞节</em>
+          </h1>
+
+          <KeyholeRow correctLit={correctKeys} wrongLitId={wrongLitId} />
+
+          <div className="stage1-status-bar">
+            <span className="stage-progress">第 1 阶段 • {correctCount}/4</span>
+            {stage1Status && (
+              <span
+                className={`stage1-feedback ${
+                  stage1Status.type === 'wrong' ? 'is-wrong' : 'is-correct'
+                }`}
+                role="status"
+              >
+                {stage1Status.text}
+              </span>
+            )}
+          </div>
+        </main>
+      )}
+
+      {sessionRole === 'player' &&
+        (stageView === 'loading-to-2' || stageView === 'loading-to-3') && (
+          <StageLoader targetStage={stageView === 'loading-to-2' ? 2 : 3} />
+        )}
+
+      {sessionRole === 'player' && stageView === 'stage2' && (
+        <main
+          className={`gate-card stage2-card ${stage2Error ? 'has-error' : ''} ${
+            isShaking ? 'shake' : ''
+          }`}
+          onAnimationEnd={() => setIsShaking(false)}
+        >
+          <span className="corner corner-tl" aria-hidden="true" />
+          <span className="corner corner-tr" aria-hidden="true" />
+          <span className="corner corner-bl" aria-hidden="true" />
+          <span className="corner corner-br" aria-hidden="true" />
+
+          <form className="gate-form" onSubmit={handleSubmitStage2} noValidate>
+            <div className="field-label">
+              <label htmlFor="passcode-input">输入编码</label>
+              {attempts > 0 && <span className="attempt-badge">尝试：{attempts}</span>}
+            </div>
+
+            <div className="input-row">
+              <span className="input-icon">
+                <LockIcon />
+              </span>
+              <input
+                ref={inputRef}
+                id="passcode-input"
+                className={`password-input ${stage2Error ? 'input-error' : ''}`}
+                type={showPassword ? 'text' : 'password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="输入编码..."
+                autoFocus
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                aria-invalid={Boolean(stage2Error)}
+              />
+              <button
+                type="button"
+                className="toggle-visibility"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? '隐藏编码' : '显示编码'}
+              >
+                <EyeIcon visible={showPassword} />
+              </button>
+            </div>
+
+            <button type="submit" className="submit-btn">
+              提交编码
+            </button>
+
+            {stage2Error && (
+              <p className="minimal-error" role="alert">
+                {stage2Error}
+              </p>
+            )}
+          </form>
+        </main>
+      )}
+
+      {sessionRole === 'player' && stageView === 'stage3' && (
+        <main className="gate-card wide unlocked-card victory-card">
+          <div className="victory-aura" aria-hidden="true" />
+          <div className="sparks-burst" aria-hidden="true">
+            {CELEBRATION_SPARKS.map((spark) => (
+              <span
+                key={spark.id}
+                className="celebration-spark"
+                style={{
+                  '--tx': spark.tx,
+                  '--ty': spark.ty,
+                  '--delay': spark.delay,
+                  width: `${spark.size}px`,
+                  height: `${spark.size}px`,
+                  backgroundColor: spark.color,
+                  boxShadow: `0 0 12px ${spark.color}`,
+                }}
+              />
+            ))}
+          </div>
+
+          <span className="corner corner-tl" aria-hidden="true" />
+          <span className="corner corner-tr" aria-hidden="true" />
+          <span className="corner corner-bl" aria-hidden="true" />
+          <span className="corner corner-br" aria-hidden="true" />
+
+          <div className="date-transition" aria-label="日期已从12月26日恢复至12月25日">
+            <span className="date-old">12月26日</span>
+            <span className="date-arrow" aria-hidden="true">→</span>
+            <span className="date-restored">12月25日</span>
+          </div>
+
+          <div className="victory-banner">
+            <h1 className="victory-headline">你已成功恢复圣诞节</h1>
+          </div>
+
+          <div className="unlocked-actions">
+            <span className="clearance-meta">12月25日</span>
+          </div>
+        </main>
+      )}
+
+      {isPlayerLocked && showUnlockModal && (
+        <AdminLockGate
+          mode="unlock"
+          onUnlockPlayer={handleUnlockPlayer}
+          onCancel={handleCancelUnlock}
+        />
+      )}
+    </div>
+  )
+}
+
+export default App

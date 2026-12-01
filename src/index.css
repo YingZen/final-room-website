@@ -1,0 +1,53 @@
+:root {
+  --bg-deep: #07090c;
+  --bg-surface: rgba(14, 18, 24, 0.88);
+  --bg-input: rgba(8, 10, 14, 0.9);
+  --border-subtle: rgba(212, 163, 89, 0.22);
+  --border-strong: rgba(212, 163, 89, 0.48);
+  --crimson: #b81d2a;
+  --crimson-bright: #e0313f;
+  --crimson-glow: rgba(184, 29, 42, 0.35);
+  --gold: #d4a359;
+  --gold-soft: rgba(212, 163, 89, 0.14);
+  --pine: #162620;
+  --text-primary: #efeae0;
+  --text-secondary: #a2a8b3;
+  --text-muted: #6c7380;
+
+  --font-display: 'Noto Serif SC', 'Playfair Display', Georgia, 'Times New Roman', serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-sans: 'Noto Sans SC', 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+
+  color-scheme: dark;
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+  background-color: var(--bg-deep);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background-color: var(--bg-deep);
+  overflow-x: hidden;
+}
+
+#root {
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+}
+
+button,
+input {
+  font: inherit;
+}
