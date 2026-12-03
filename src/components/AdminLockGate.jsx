@@ -19,9 +19,10 @@ function ShieldLockIcon() {
 }
 
 /**
- * Dual-purpose password gate:
+ * Dual-purpose authentication password gate:
  * - mode="login": accepts `admin99` (Admin View) or `succs13` (Player View)
  * - mode="unlock": accepts `succs13` to exit Player View lockscreen
+ * Keeps entered authentication passwords strictly local, masked, and cleared on load/submit.
  */
 function AdminLockGate({
   mode = 'login', // 'login' | 'unlock'
@@ -33,13 +34,20 @@ function AdminLockGate({
   const [passInput, setPassInput] = useState('')
   const [error, setError] = useState('')
   const [isShaking, setIsShaking] = useState(false)
+  const [fieldLockedForAutofill, setFieldLockedForAutofill] = useState(true)
+  const [fieldNonce] = useState(() => Math.random().toString(36).slice(2, 8))
   const inputRef = useRef(null)
 
   const isUnlockMode = mode === 'unlock'
 
   useEffect(() => {
-    inputRef.current?.focus()
-  }, [mode])
+    const timer = window.setTimeout(() => {
+      setFieldLockedForAutofill(false)
+      inputRef.current?.focus()
+    }, 60)
+
+    return () => window.clearTimeout(timer)
+  }, [])
 
   const triggerShake = () => {
     setIsShaking(false)
@@ -50,11 +58,12 @@ function AdminLockGate({
 
   const handleSubmit = (event) => {
     event.preventDefault()
+    const entered = passInput
+    setPassInput('')
 
     if (isUnlockMode) {
-      if (passInput === PLAYER_EXIT_PASSCODE) {
+      if (entered === PLAYER_EXIT_PASSCODE) {
         setError('')
-        setPassInput('')
         onUnlockPlayer?.()
         return
       }
@@ -64,25 +73,27 @@ function AdminLockGate({
       return
     }
 
-    if (passInput === ADMIN_PASSCODE) {
-      const secret = passInput
+    if (entered === ADMIN_PASSCODE) {
       setError('')
-      setPassInput('')
-      onLoginAdmin?.(secret)
+      onLoginAdmin?.(entered)
       return
     }
 
-    if (passInput === PLAYER_EXIT_PASSCODE) {
-      const secret = passInput
+    if (entered === PLAYER_EXIT_PASSCODE) {
       setError('')
-      setPassInput('')
-      onLoginPlayer?.(secret)
+      onLoginPlayer?.(entered)
       return
     }
 
     setError('密码错误，请重试。')
     triggerShake()
     inputRef.current?.focus()
+  }
+
+  const handleCancelClick = () => {
+    setPassInput('')
+    setError('')
+    onCancel?.()
   }
 
   return (
@@ -112,20 +123,27 @@ function AdminLockGate({
             : '请输入密码以进入管理员视图或玩家视图。'}
         </p>
 
-        <form className="gate-form" onSubmit={handleSubmit} noValidate>
+        <form className="gate-form" onSubmit={handleSubmit} autoComplete="off" noValidate>
           <div className="input-row">
             <input
               ref={inputRef}
               type="password"
+              name={`auth_pass_${mode}_${fieldNonce}`}
               className={`password-input admin-password-input ${error ? 'input-error' : ''}`}
               value={passInput}
+              readOnly={fieldLockedForAutofill}
+              onFocus={() => setFieldLockedForAutofill(false)}
+              onPointerDown={() => setFieldLockedForAutofill(false)}
               onChange={(e) => setPassInput(e.target.value)}
               placeholder="请输入密码..."
-              autoFocus
-              autoComplete="off"
+              autoComplete="new-password"
               autoCapitalize="none"
               autoCorrect="off"
               spellCheck={false}
+              data-lpignore="true"
+              data-1p-ignore="true"
+              data-bwignore="true"
+              data-form-type="other"
               aria-label="访问密码"
             />
           </div>
@@ -135,7 +153,7 @@ function AdminLockGate({
           </button>
 
           {isUnlockMode && onCancel && (
-            <button type="button" className="admin-cancel-btn" onClick={onCancel}>
+            <button type="button" className="admin-cancel-btn" onClick={handleCancelClick}>
               返回锁定画面
             </button>
           )}

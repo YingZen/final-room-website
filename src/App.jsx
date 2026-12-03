@@ -336,11 +336,13 @@ function App() {
         ) {
           primeVictoryAudio()
         }
+        setPassword('')
         setStage2Error('')
         setStageView('loading-to-3')
         return
       }
 
+      setPassword('')
       setAttempts((prev) => {
         const nextAttempts = prev + 1
         setStage2Error(`编码错误，请重试（第 ${nextAttempts} 次）。`)
@@ -519,7 +521,7 @@ function App() {
       setCorrectKeys(saved.correctKeys || {})
       setWrongLitId(saved.wrongLitId || null)
       setStage1Status(saved.stage1Status || null)
-      setPassword(saved.password || '')
+      setPassword('')
       setAttempts(saved.attempts || 0)
       setStage2Error(saved.stage2Error || '')
       if (saved.playerLockPhase === 'unlocked') {
@@ -846,6 +848,7 @@ function App() {
   }
 
   const handleUnlockPlayer = () => {
+    authSecretRef.current = ''
     setShowUnlockModal(false)
     setPlayerLockPhase('unlocked')
     exitFullscreenSafe()
@@ -1049,7 +1052,7 @@ function App() {
           <span className="corner corner-bl" aria-hidden="true" />
           <span className="corner corner-br" aria-hidden="true" />
 
-          <form className="gate-form" onSubmit={handleSubmitStage2} noValidate>
+          <form className="gate-form" onSubmit={handleSubmitStage2} autoComplete="off" noValidate>
             <div className="field-label">
               <label htmlFor="passcode-input">输入编码</label>
               {attempts > 0 && <span className="attempt-badge">尝试：{attempts}</span>}
@@ -1062,16 +1065,20 @@ function App() {
               <input
                 ref={inputRef}
                 id="passcode-input"
+                name="stage2_puzzle_code"
                 className={`password-input ${stage2Error ? 'input-error' : ''}`}
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="输入编码..."
                 autoFocus
-                autoComplete="off"
+                autoComplete="new-password"
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
                 aria-invalid={Boolean(stage2Error)}
               />
               <button
