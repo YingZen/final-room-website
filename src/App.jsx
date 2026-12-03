@@ -6,7 +6,12 @@ import CodingMatrix from './components/CodingMatrix'
 import KeyholeRow from './components/KeyholeRow'
 import StageLoader from './components/StageLoader'
 import { KEYHOLE_SLOTS } from './constants/keyholes'
-import { publishSyncMessage, subscribeSyncMessages } from './utils/gameSync'
+import {
+  fetchAllPlayers,
+  fetchPlayerState,
+  publishSyncMessage,
+  subscribeSyncMessages,
+} from './utils/gameSync'
 import {
   playBadAudio,
   playSlotCorrectSound,
@@ -139,11 +144,22 @@ function EyeIcon({ visible }) {
 function App() {
   // Always starts at login whenever the site is opened or refreshed.
   const [sessionRole, setSessionRole] = useState('login') // 'login' | 'admin' | 'player'
-  const [playerId] = useState(() => `P-${Math.random().toString(36).slice(2, 6).toUpperCase()}`)
+  const [playerId] = useState(() => {
+    try {
+      const existing = window.sessionStorage.getItem('tlc_player_id')
+      if (existing) return existing
+      const created = `P-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
+      window.sessionStorage.setItem('tlc_player_id', created)
+      return created
+    } catch {
+      return `P-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
+    }
+  })
   const [playerJoinedAt, setPlayerJoinedAt] = useState(0)
   const [playerLockPhase, setPlayerLockPhase] = useState('locked') // 'locked' | 'unlocked'
   const [showUnlockModal, setShowUnlockModal] = useState(false)
   const [adminAudioMuted, setAdminAudioMuted] = useState(false)
+  const authSecretRef = useRef('')
 
   // Admin player roster & selected control target ('all' or specific playerId)
   const [playersById, setPlayersById] = useState({})
@@ -490,29 +506,65 @@ function App() {
     }
   }, [isPlayerLocked, showUnlockModal, stageView])
 
-  // Player View: broadcast state changes, heartbeat, and handle targeted/broadcast Admin commands.
+  // Player View: restore persisted state on reconnect/refresh, broadcast state, and handle Admin commands.
   useEffect(() => {
     if (sessionRole !== 'player') return undefined
 
-    publishSyncMessage('PLAYER_STATE', latestSnapshotRef.current, { senderId: playerId })
+    let active = true
+
+    fetchPlayerState(playerId).then((saved) => {
+      if (!active || !saved) return
+      setPlayerJoinedAt(saved.joinedAt || Date.now())
+      setStageView(saved.stageView || 'stage1')
+      setCorrectKeys(saved.correctKeys || {})
+      setWrongLitId(saved.wrongLitId || null)
+      setStage1Status(saved.stage1Status || null)
+      setPassword(saved.password || '')
+      setAttempts(saved.attempts || 0)
+      setStage2Error(saved.stage2Error || '')
+      if (saved.playerLockPhase === 'unlocked') {
+        setPlayerLockPhase('unlocked')
+        exitFullscreenSafe()
+      }
+    })
+
+    publishSyncMessage('PLAYER_STATE', latestSnapshotRef.current, {
+      senderId: playerId,
+      authSecret: authSecretRef.current,
+      immediate: true,
+    })
 
     const heartbeat = window.setInterval(() => {
-      publishSyncMessage('PLAYER_STATE', latestSnapshotRef.current, { senderId: playerId })
-    }, 1500)
+      publishSyncMessage('PLAYER_STATE', latestSnapshotRef.current, {
+        senderId: playerId,
+        authSecret: authSecretRef.current,
+        immediate: true,
+      })
+    }, 2000)
 
     const handlePageHide = () => {
-      publishSyncMessage('PLAYER_LEAVE', { playerId }, { senderId: playerId, keepalive: true })
+      publishSyncMessage(
+        'PLAYER_LEAVE',
+        { playerId },
+        { senderId: playerId, authSecret: authSecretRef.current, keepalive: true },
+      )
     }
 
     const unsubscribe = subscribeSyncMessages({
-      role: 'player',
-      clientId: playerId,
       onConnect: () => {
-        publishSyncMessage('PLAYER_STATE', latestSnapshotRef.current, { senderId: playerId })
+        publishSyncMessage('PLAYER_STATE', latestSnapshotRef.current, {
+          senderId: playerId,
+          authSecret: authSecretRef.current,
+          immediate: true,
+        })
       },
       onMessage: (event) => {
         if (event.type === 'ADMIN_PING') {
-          publishSyncMessage('PLAYER_STATE', latestSnapshotRef.current, { senderId: playerId })
+          publishSyncMessage('PLAYER_STATE', latestSnapshotRef.current, {
+            senderId: playerId,
+            authSecret: authSecretRef.current,
+            immediate: true,
+          })
           return
         }
 
@@ -549,6 +601,7 @@ function App() {
 
     window.addEventListener('pagehide', handlePageHide)
     return () => {
+      active = false
       window.removeEventListener('pagehide', handlePageHide)
       window.clearInterval(heartbeat)
       unsubscribe()
@@ -565,21 +618,37 @@ function App() {
   // Publish updated Player state immediately whenever it changes.
   useEffect(() => {
     if (sessionRole !== 'player') return
-    publishSyncMessage('PLAYER_STATE', playerStateSnapshot, { senderId: playerId })
+    publishSyncMessage('PLAYER_STATE', playerStateSnapshot, {
+      senderId: playerId,
+      authSecret: authSecretRef.current,
+    })
   }, [sessionRole, playerId, playerStateSnapshot])
 
-  // Admin View: discover and track individual players + prune disconnected tabs.
+  // Admin View: hydrate existing players from Supabase, subscribe Realtime, and prune stale entries.
   useEffect(() => {
     if (sessionRole !== 'admin') return undefined
 
-    publishSyncMessage('ADMIN_PING')
+    let active = true
+
+    fetchAllPlayers().then((rows) => {
+      if (!active || rows.length === 0) return
+      setPlayersById((prev) => {
+        const next = { ...prev }
+        rows.forEach((p) => {
+          next[p.playerId] = p
+        })
+        return next
+      })
+    })
+
+    publishSyncMessage('ADMIN_PING', {}, { authSecret: authSecretRef.current })
 
     const pingInterval = window.setInterval(() => {
-      publishSyncMessage('ADMIN_PING')
-    }, 2000)
+      publishSyncMessage('ADMIN_PING', {}, { authSecret: authSecretRef.current })
+    }, 2500)
 
     const pruneInterval = window.setInterval(() => {
-      const cutoff = Date.now() - 8000
+      const cutoff = Date.now() - 9000
       setPlayersById((prev) => {
         let changed = false
         const next = {}
@@ -592,14 +661,12 @@ function App() {
         })
         return changed ? next : prev
       })
-    }, 2000)
+    }, 2500)
 
     const unsubscribe = subscribeSyncMessages({
-      role: 'admin',
-      clientId: 'ADMIN',
       onStatusChange: setCloudSyncStatus,
       onConnect: () => {
-        publishSyncMessage('ADMIN_PING')
+        publishSyncMessage('ADMIN_PING', {}, { authSecret: authSecretRef.current })
       },
       onMessage: (event) => {
         if (event.type === 'PLAYER_STATE' && event.payload?.playerId) {
@@ -624,6 +691,7 @@ function App() {
     })
 
     return () => {
+      active = false
       window.clearInterval(pingInterval)
       window.clearInterval(pruneInterval)
       unsubscribe()
@@ -652,7 +720,11 @@ function App() {
           if (activeSelectedTarget === 'all') {
             triggerBadSequence()
           }
-          publishSyncMessage('TRIGGER_BAD', {}, { targetPlayerId: activeSelectedTarget })
+          publishSyncMessage(
+            'TRIGGER_BAD',
+            {},
+            { targetPlayerId: activeSelectedTarget, authSecret: authSecretRef.current },
+          )
         } else {
           triggerBadSequence()
         }
@@ -687,7 +759,10 @@ function App() {
         }
       }
 
-      publishSyncMessage('KEYHOLE_ACTION', action, { targetPlayerId: activeSelectedTarget })
+      publishSyncMessage('KEYHOLE_ACTION', action, {
+        targetPlayerId: activeSelectedTarget,
+        authSecret: authSecretRef.current,
+      })
     }
 
     window.addEventListener('keydown', handleAdminKeys)
@@ -753,13 +828,15 @@ function App() {
     }
   }, [])
 
-  const handleLoginAdmin = () => {
+  const handleLoginAdmin = (secret) => {
+    authSecretRef.current = secret || 'admin99'
     exitFullscreenSafe()
     setSessionRole('admin')
     syncAudioForStage(stageView, 'admin', adminAudioMuted)
   }
 
-  const handleLoginPlayer = () => {
+  const handleLoginPlayer = (secret) => {
+    authSecretRef.current = secret || 'succs13'
     requestFullscreenSafe()
     setPlayerJoinedAt(Date.now())
     setPlayerLockPhase('locked')
@@ -790,7 +867,11 @@ function App() {
         playWrongKeySound()
       }
     }
-    publishSyncMessage('KEYHOLE_ACTION', { slotId, isCorrect }, { targetPlayerId: target })
+    publishSyncMessage(
+      'KEYHOLE_ACTION',
+      { slotId, isCorrect },
+      { targetPlayerId: target, authSecret: authSecretRef.current },
+    )
   }
 
   const handleAdminSetStage = (targetView, overrideTarget) => {
@@ -798,7 +879,11 @@ function App() {
     if (target === 'all') {
       applySetStage(targetView)
     }
-    publishSyncMessage('SET_STAGE', { targetView }, { targetPlayerId: target })
+    publishSyncMessage(
+      'SET_STAGE',
+      { targetView },
+      { targetPlayerId: target, authSecret: authSecretRef.current },
+    )
   }
 
   const handleAdminTriggerBad = (overrideTarget) => {
@@ -806,7 +891,11 @@ function App() {
     if (target === 'all') {
       triggerBadSequence()
     }
-    publishSyncMessage('TRIGGER_BAD', {}, { targetPlayerId: target })
+    publishSyncMessage(
+      'TRIGGER_BAD',
+      {},
+      { targetPlayerId: target, authSecret: authSecretRef.current },
+    )
   }
 
   const handleAdminSyncCodingInput = (value, overrideTarget) => {
@@ -814,7 +903,11 @@ function App() {
     if (target === 'all') {
       setPassword(value)
     }
-    publishSyncMessage('SYNC_CODING_INPUT', { value }, { targetPlayerId: target })
+    publishSyncMessage(
+      'SYNC_CODING_INPUT',
+      { value },
+      { targetPlayerId: target, authSecret: authSecretRef.current },
+    )
   }
 
   const handleAdminSubmitCoding = (code, overrideTarget) => {
@@ -822,11 +915,19 @@ function App() {
     if (target === 'all') {
       applyCodingSubmission(code)
     }
-    publishSyncMessage('SYNC_CODING_SUBMIT', { code }, { targetPlayerId: target })
+    publishSyncMessage(
+      'SYNC_CODING_SUBMIT',
+      { code },
+      { targetPlayerId: target, authSecret: authSecretRef.current },
+    )
   }
 
   const handleAdminSetPlayerLock = (targetPlayerId, lockPhase) => {
-    publishSyncMessage('SET_LOCK_STATE', { lockPhase }, { targetPlayerId })
+    publishSyncMessage(
+      'SET_LOCK_STATE',
+      { lockPhase },
+      { targetPlayerId, authSecret: authSecretRef.current },
+    )
   }
 
   const handleSubmitStage2 = (event) => {

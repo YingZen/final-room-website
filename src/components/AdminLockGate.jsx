@@ -65,16 +65,18 @@ function AdminLockGate({
     }
 
     if (passInput === ADMIN_PASSCODE) {
+      const secret = passInput
       setError('')
       setPassInput('')
-      onLoginAdmin?.()
+      onLoginAdmin?.(secret)
       return
     }
 
     if (passInput === PLAYER_EXIT_PASSCODE) {
+      const secret = passInput
       setError('')
       setPassInput('')
-      onLoginPlayer?.()
+      onLoginPlayer?.(secret)
       return
     }
 

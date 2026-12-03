@@ -92,7 +92,11 @@ function AdminConsole({
         <div>
           <span className="admin-role-badge">
             管理员控制台 •{' '}
-            {cloudSyncStatus === 'connected' ? '跨设备云端已连接' : '跨设备云端连接中...'}
+            {cloudSyncStatus === 'connected'
+              ? 'Supabase Realtime 已连接'
+              : cloudSyncStatus === 'local-only'
+                ? '仅本地模式（未配置环境变量）'
+                : 'Supabase Realtime 连接中...'}
           </span>
           <h1 className="admin-console-title">中控管理面板</h1>
         </div>
