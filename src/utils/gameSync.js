@@ -5,6 +5,7 @@ const REALTIME_CHANNEL = 'tlc-game-sync'
 const STORAGE_KEY = 'tlc_sync_event'
 
 const LOCAL_ORIGIN_ID = `TAB-${Math.random().toString(36).slice(2, 9)}`
+const globalSeenIds = new Set()
 
 let activeRealtimeChannel = null
 let activeRealtimeSubscribed = false
@@ -191,19 +192,18 @@ export function subscribeSyncMessages({
   onConnect,
   onStatusChange,
 }) {
-  const seenIds = new Set()
   const subscribedAt = Date.now()
 
   const handleMessage = (raw, isStorageReplay = false) => {
     if (!raw || !raw.id || !raw.type) return
     if (raw.originClientId === LOCAL_ORIGIN_ID) return
     if (isStorageReplay && raw.timestamp < subscribedAt - 500) return
-    if (seenIds.has(raw.id)) return
+    if (globalSeenIds.has(raw.id)) return
 
-    seenIds.add(raw.id)
-    if (seenIds.size > 800) {
-      const first = seenIds.values().next().value
-      seenIds.delete(first)
+    globalSeenIds.add(raw.id)
+    if (globalSeenIds.size > 1000) {
+      const first = globalSeenIds.values().next().value
+      globalSeenIds.delete(first)
     }
     onMessage(raw)
   }

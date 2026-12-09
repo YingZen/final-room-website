@@ -184,11 +184,18 @@ function App() {
   const wrongTimerRef = useRef(null)
   const stageTimerRef = useRef(null)
   const badBufferRef = useRef('')
+  const attemptsRef = useRef(0)
+  const stageViewRef = useRef('stage1')
   const latestAudioStateRef = useRef({ stageView, sessionRole, adminAudioMuted })
 
   useEffect(() => {
     latestAudioStateRef.current = { stageView, sessionRole, adminAudioMuted }
+    stageViewRef.current = stageView
   }, [stageView, sessionRole, adminAudioMuted])
+
+  useEffect(() => {
+    attemptsRef.current = attempts
+  }, [attempts])
 
   const players = useMemo(
     () => Object.values(playersById).sort((a, b) => a.joinedAt - b.joinedAt),
@@ -299,9 +306,17 @@ function App() {
       if (wrongTimerRef.current) window.clearTimeout(wrongTimerRef.current)
 
       if (targetView === 'stage1') {
+        attemptsRef.current = 0
         setCorrectKeys({})
         setWrongLitId(null)
         setStage1Status(null)
+        setPassword('')
+        setStage2Error('')
+        setAttempts(0)
+      }
+
+      if (targetView === 'stage2') {
+        attemptsRef.current = 0
         setPassword('')
         setStage2Error('')
         setAttempts(0)
@@ -314,6 +329,7 @@ function App() {
         }
       }
 
+      stageViewRef.current = targetView
       setStageView(targetView)
     },
     [shouldPlayLocalAudio],
@@ -321,7 +337,8 @@ function App() {
 
   const applyCodingSubmission = useCallback(
     (rawCode) => {
-      if (attempts >= MAX_STAGE2_ATTEMPTS) return
+      if (stageViewRef.current !== 'stage2') return
+      if (attemptsRef.current >= MAX_STAGE2_ATTEMPTS) return
 
       const candidate = rawCode.trim()
       if (!candidate) {
@@ -340,13 +357,17 @@ function App() {
         ) {
           primeVictoryAudio()
         }
+        attemptsRef.current = 0
         setPassword('')
         setStage2Error('')
+        setAttempts(0)
+        stageViewRef.current = 'loading-to-3'
         setStageView('loading-to-3')
         return
       }
 
-      const nextAttempts = attempts + 1
+      const nextAttempts = attemptsRef.current + 1
+      attemptsRef.current = nextAttempts
       setPassword('')
       setAttempts(nextAttempts)
 
@@ -368,7 +389,7 @@ function App() {
       triggerShake()
       inputRef.current?.focus()
     },
-    [attempts, applySetStage, shouldPlayLocalAudio, triggerBadSequence, triggerShake],
+    [applySetStage, shouldPlayLocalAudio, triggerBadSequence, triggerShake],
   )
 
   const correctCount = KEYHOLE_SLOTS.filter((slot) => Boolean(correctKeys[slot.id])).length
@@ -522,7 +543,22 @@ function App() {
     }
   }, [isPlayerLocked, showUnlockModal, stageView])
 
-  // Player View: restore persisted state on reconnect/refresh, broadcast state, and handle Admin commands.
+  const playerHandlersRef = useRef({
+    applyKeyholeAction,
+    applySetStage,
+    triggerBadSequence,
+    applyCodingSubmission,
+  })
+  useEffect(() => {
+    playerHandlersRef.current = {
+      applyKeyholeAction,
+      applySetStage,
+      triggerBadSequence,
+      applyCodingSubmission,
+    }
+  }, [applyKeyholeAction, applySetStage, triggerBadSequence, applyCodingSubmission])
+
+  // Player View: restore persisted state once on login/reconnect, broadcast state, and handle Admin commands.
   useEffect(() => {
     if (sessionRole !== 'player') return undefined
 
@@ -530,13 +566,17 @@ function App() {
 
     fetchPlayerState(playerId).then((saved) => {
       if (!active || !saved) return
+      const restoredStage = saved.stageView || 'stage1'
+      const restoredAttempts = saved.attempts || 0
+      stageViewRef.current = restoredStage
+      attemptsRef.current = restoredAttempts
       setPlayerJoinedAt(saved.joinedAt || Date.now())
-      setStageView(saved.stageView || 'stage1')
+      setStageView(restoredStage)
       setCorrectKeys(saved.correctKeys || {})
       setWrongLitId(saved.wrongLitId || null)
       setStage1Status(saved.stage1Status || null)
       setPassword('')
-      setAttempts(saved.attempts || 0)
+      setAttempts(restoredAttempts)
       setStage2Error(saved.stage2Error || '')
       if (saved.playerLockPhase === 'unlocked') {
         setPlayerLockPhase('unlocked')
@@ -591,16 +631,17 @@ function App() {
 
         if (!isForMe) return
 
+        const handlers = playerHandlersRef.current
         if (event.type === 'KEYHOLE_ACTION') {
-          applyKeyholeAction(event.payload.slotId, event.payload.isCorrect)
+          handlers.applyKeyholeAction(event.payload.slotId, event.payload.isCorrect)
         } else if (event.type === 'SET_STAGE') {
-          applySetStage(event.payload.targetView)
+          handlers.applySetStage(event.payload.targetView)
         } else if (event.type === 'TRIGGER_BAD') {
-          triggerBadSequence()
+          handlers.triggerBadSequence()
         } else if (event.type === 'SYNC_CODING_INPUT') {
           setPassword(event.payload.value ?? '')
         } else if (event.type === 'SYNC_CODING_SUBMIT') {
-          applyCodingSubmission(event.payload.code)
+          handlers.applyCodingSubmission(event.payload.code)
         } else if (event.type === 'SET_LOCK_STATE') {
           if (event.payload.lockPhase === 'unlocked') {
             setShowUnlockModal(false)
@@ -622,23 +663,20 @@ function App() {
       window.clearInterval(heartbeat)
       unsubscribe()
     }
-  }, [
-    sessionRole,
-    playerId,
-    applyKeyholeAction,
-    applySetStage,
-    triggerBadSequence,
-    applyCodingSubmission,
-  ])
+  }, [sessionRole, playerId])
 
-  // Publish updated Player state immediately whenever it changes.
+  // Publish updated Player state immediately whenever non-typing state changes (throttle typing).
+  const prevPasswordRef = useRef(password)
   useEffect(() => {
     if (sessionRole !== 'player') return
+    const onlyTypingChanged = prevPasswordRef.current !== password
+    prevPasswordRef.current = password
     publishSyncMessage('PLAYER_STATE', playerStateSnapshot, {
       senderId: playerId,
       authSecret: authSecretRef.current,
+      immediate: !onlyTypingChanged,
     })
-  }, [sessionRole, playerId, playerStateSnapshot])
+  }, [sessionRole, playerId, playerStateSnapshot, password])
 
   // Admin View: hydrate existing players from Supabase, subscribe Realtime, and prune stale entries.
   useEffect(() => {
@@ -820,6 +858,11 @@ function App() {
 
     if (stageView === 'loading-to-2') {
       const timer = window.setTimeout(() => {
+        attemptsRef.current = 0
+        setAttempts(0)
+        setStage2Error('')
+        setPassword('')
+        stageViewRef.current = 'stage2'
         setStageView('stage2')
       }, 2100)
       return () => window.clearTimeout(timer)
@@ -829,6 +872,7 @@ function App() {
         if (shouldPlayLocalAudio(sessionRole, adminAudioMuted)) {
           startVictoryAudio()
         }
+        stageViewRef.current = 'stage3'
         setStageView('stage3')
       }, 2200)
       return () => window.clearTimeout(timer)
