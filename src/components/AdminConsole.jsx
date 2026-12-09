@@ -178,7 +178,7 @@ function AdminConsole({
                         ))}
                         <small>{doneKeysCount}/4</small>
                       </span>
-                      <span className="player-attempts">尝试：{player.attempts}</span>
+                      <span className="player-attempts">尝试：{player.attempts}/5</span>
                     </div>
                   </button>
 
@@ -329,7 +329,7 @@ function AdminConsole({
         <div className="admin-section-head">
           <h2>第 2 阶段编码同步 → {targetLabel}</h2>
           <span className="admin-meta-text">
-            玩家实时输入：<code>{activePlayerPassword || '（空）'}</code> • 尝试：{activeAttempts}
+            玩家实时输入：<code>{activePlayerPassword || '（空）'}</code> • 尝试：{activeAttempts}/5
           </span>
         </div>
         <form className="admin-coding-form" onSubmit={handleCodingFormSubmit}>

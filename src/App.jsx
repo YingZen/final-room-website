@@ -25,6 +25,8 @@ import {
   stopVictoryAudio,
 } from './utils/soundEffects'
 
+const MAX_STAGE2_ATTEMPTS = 5
+
 const VALID_CODING_COMBINATIONS = new Set([
   'milkandcookies',
   'milkcookiesand',
@@ -319,6 +321,8 @@ function App() {
 
   const applyCodingSubmission = useCallback(
     (rawCode) => {
+      if (attempts >= MAX_STAGE2_ATTEMPTS) return
+
       const candidate = rawCode.trim()
       if (!candidate) {
         setStage2Error('请输入编码。')
@@ -342,19 +346,29 @@ function App() {
         return
       }
 
+      const nextAttempts = attempts + 1
       setPassword('')
-      setAttempts((prev) => {
-        const nextAttempts = prev + 1
-        setStage2Error(`编码错误，请重试（第 ${nextAttempts} 次）。`)
-        return nextAttempts
-      })
+      setAttempts(nextAttempts)
+
       if (/\bbad\b/i.test(candidate)) {
         triggerBadSequence()
       }
+
+      if (nextAttempts >= MAX_STAGE2_ATTEMPTS) {
+        setStage2Error(`编码错误已达 ${MAX_STAGE2_ATTEMPTS} 次，正在返回第 1 阶段...`)
+        triggerShake()
+        if (stageTimerRef.current) window.clearTimeout(stageTimerRef.current)
+        stageTimerRef.current = window.setTimeout(() => {
+          applySetStage('stage1')
+        }, 1200)
+        return
+      }
+
+      setStage2Error(`编码错误，请重试（剩余 ${MAX_STAGE2_ATTEMPTS - nextAttempts} 次）。`)
       triggerShake()
       inputRef.current?.focus()
     },
-    [shouldPlayLocalAudio, triggerBadSequence, triggerShake],
+    [attempts, applySetStage, shouldPlayLocalAudio, triggerBadSequence, triggerShake],
   )
 
   const correctCount = KEYHOLE_SLOTS.filter((slot) => Boolean(correctKeys[slot.id])).length
@@ -1055,7 +1069,9 @@ function App() {
           <form className="gate-form" onSubmit={handleSubmitStage2} autoComplete="off" noValidate>
             <div className="field-label">
               <label htmlFor="passcode-input">输入编码</label>
-              {attempts > 0 && <span className="attempt-badge">尝试：{attempts}</span>}
+              <span className="attempt-badge">
+                尝试：{attempts}/{MAX_STAGE2_ATTEMPTS}
+              </span>
             </div>
 
             <div className="input-row">
@@ -1069,6 +1085,7 @@ function App() {
                 className={`password-input ${stage2Error ? 'input-error' : ''}`}
                 type={showPassword ? 'text' : 'password'}
                 value={password}
+                disabled={attempts >= MAX_STAGE2_ATTEMPTS}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="输入编码..."
                 autoFocus
@@ -1091,7 +1108,11 @@ function App() {
               </button>
             </div>
 
-            <button type="submit" className="submit-btn">
+            <button
+              type="submit"
+              className="submit-btn"
+              disabled={attempts >= MAX_STAGE2_ATTEMPTS}
+            >
               提交编码
             </button>
 
