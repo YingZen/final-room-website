@@ -25,7 +25,7 @@ import {
   stopVictoryAudio,
 } from './utils/soundEffects'
 
-const MAX_STAGE2_ATTEMPTS = 5
+const MAX_STAGE2_ATTEMPTS = 3
 
 const VALID_CODING_COMBINATIONS = new Set([
   'milkandcookies',
@@ -1050,6 +1050,7 @@ function App() {
           stage1Status={stage1Status}
           password={password}
           attempts={attempts}
+          maxAttempts={MAX_STAGE2_ATTEMPTS}
           stage2Error={stage2Error}
           adminAudioMuted={adminAudioMuted}
           onToggleAdminAudio={() => setAdminAudioMuted((prev) => !prev)}

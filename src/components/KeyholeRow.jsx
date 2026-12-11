@@ -3,7 +3,7 @@ import SymbolIcon from './SymbolIcon'
 
 /**
  * Displays the four keyholes in order:
- * Core (snowflake/blue), Bell (bell/green), Energy (lightning/yellow), Santa (star/red).
+ * 星核 (snowflake/blue), 灵铃 (bell/green), 源力 (lightning/yellow), 圣诞 (star/red).
  * Lighting states:
  * - correctLit[id] -> bright noticeable green illumination
  * - wrongLitId === id -> bright noticeable red illumination + shake
@@ -13,7 +13,7 @@ function KeyholeRow({ correctLit = {}, wrongLitId = null }) {
     <div
       className="keyhole-row"
       role="group"
-      aria-label="四个钥匙孔：Core、Bell、Energy、Santa"
+      aria-label={`四个钥匙孔：${KEYHOLE_SLOTS.map((slot) => slot.label).join('、')}`}
     >
       {KEYHOLE_SLOTS.map((slot) => {
         const isCorrect = Boolean(correctLit[slot.id])

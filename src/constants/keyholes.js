@@ -1,25 +1,25 @@
 export const KEYHOLE_SLOTS = [
   {
     id: 'core',
-    label: 'Core',
+    label: '星核',
     icon: 'snowflake',
     themeClass: 'keyhole-blue',
   },
   {
     id: 'bell',
-    label: 'Bell',
+    label: '灵铃',
     icon: 'bell',
     themeClass: 'keyhole-green',
   },
   {
     id: 'energy',
-    label: 'Energy',
+    label: '源力',
     icon: 'lightning',
     themeClass: 'keyhole-yellow',
   },
   {
     id: 'santa',
-    label: 'Santa',
+    label: '圣诞',
     icon: 'star',
     themeClass: 'keyhole-red',
   },
