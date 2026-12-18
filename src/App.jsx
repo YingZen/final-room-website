@@ -13,6 +13,7 @@ import {
   subscribeSyncMessages,
 } from './utils/gameSync'
 import {
+  isInterruptKeyPlaying,
   playBadAudio,
   playMistletoeAudio,
   playSlotCorrectSound,
@@ -190,6 +191,8 @@ function App() {
   const wrongTimerRef = useRef(null)
   const stageTimerRef = useRef(null)
   const badBufferRef = useRef('')
+  const mistletoeBufferRef = useRef('')
+  const mistletoeTypedRef = useRef(false)
   const attemptsRef = useRef(0)
   const stageViewRef = useRef('stage1')
   const latestAudioStateRef = useRef({ stageView, sessionRole, adminAudioMuted })
@@ -326,6 +329,7 @@ function App() {
 
       if (targetView === 'stage1') {
         attemptsRef.current = 0
+        mistletoeTypedRef.current = false
         setCorrectKeys({})
         setWrongLitId(null)
         setStage1Status(null)
@@ -336,6 +340,7 @@ function App() {
 
       if (targetView === 'stage2') {
         attemptsRef.current = 0
+        mistletoeTypedRef.current = false
         setPassword('')
         setStage2Error('')
         setAttempts(0)
@@ -377,6 +382,7 @@ function App() {
           primeVictoryAudio()
         }
         attemptsRef.current = 0
+        mistletoeTypedRef.current = false
         setPassword('')
         setStage2Error('')
         setAttempts(0)
@@ -387,11 +393,14 @@ function App() {
 
       const nextAttempts = attemptsRef.current + 1
       attemptsRef.current = nextAttempts
+      mistletoeTypedRef.current = false
       setPassword('')
       setAttempts(nextAttempts)
 
       if (containsMistletoe(candidate)) {
-        triggerMistletoeSequence()
+        if (!isInterruptKeyPlaying('mistletoe')) {
+          triggerMistletoeSequence()
+        }
       } else if (/\bbad\b/i.test(candidate)) {
         triggerBadSequence()
       }
@@ -570,11 +579,34 @@ function App() {
     }
   }, [isPlayerLocked, showUnlockModal, stageView])
 
+  const updateStage2Password = useCallback(
+    (nextValue) => {
+      setPassword(nextValue)
+      const isStage2Active =
+        stageViewRef.current === 'stage2' || latestAudioStateRef.current.stageView === 'stage2'
+      if (!isStage2Active) {
+        mistletoeTypedRef.current = false
+        return
+      }
+
+      if (containsMistletoe(nextValue)) {
+        if (!mistletoeTypedRef.current) {
+          mistletoeTypedRef.current = true
+          triggerMistletoeSequence()
+        }
+      } else {
+        mistletoeTypedRef.current = false
+      }
+    },
+    [triggerMistletoeSequence],
+  )
+
   const playerHandlersRef = useRef({
     applyKeyholeAction,
     applySetStage,
     triggerBadSequence,
     applyCodingSubmission,
+    updateStage2Password,
   })
   useEffect(() => {
     playerHandlersRef.current = {
@@ -582,8 +614,15 @@ function App() {
       applySetStage,
       triggerBadSequence,
       applyCodingSubmission,
+      updateStage2Password,
     }
-  }, [applyKeyholeAction, applySetStage, triggerBadSequence, applyCodingSubmission])
+  }, [
+    applyKeyholeAction,
+    applySetStage,
+    triggerBadSequence,
+    applyCodingSubmission,
+    updateStage2Password,
+  ])
 
   // Player View: restore persisted state once on login/reconnect, broadcast state, and handle Admin commands.
   useEffect(() => {
@@ -666,7 +705,7 @@ function App() {
         } else if (event.type === 'TRIGGER_BAD') {
           handlers.triggerBadSequence()
         } else if (event.type === 'SYNC_CODING_INPUT') {
-          setPassword(event.payload.value ?? '')
+          handlers.updateStage2Password(event.payload.value ?? '')
         } else if (event.type === 'SYNC_CODING_SUBMIT') {
           handlers.applyCodingSubmission(event.payload.code)
         } else if (event.type === 'SET_LOCK_STATE') {
@@ -789,11 +828,13 @@ function App() {
       const targetTag = event.target?.tagName
       if (targetTag === 'INPUT' || targetTag === 'TEXTAREA') {
         badBufferRef.current = ''
+        mistletoeBufferRef.current = ''
         return
       }
 
       if (event.key.length !== 1) return
-      const nextBuffer = (badBufferRef.current + event.key.toLowerCase()).slice(-3)
+      const lowerKey = event.key.toLowerCase()
+      const nextBuffer = (badBufferRef.current + lowerKey).slice(-3)
       badBufferRef.current = nextBuffer
       if (nextBuffer === 'bad') {
         badBufferRef.current = ''
@@ -810,11 +851,27 @@ function App() {
           triggerBadSequence()
         }
       }
+
+      if (stageViewRef.current === 'stage2' && /[a-z0-9]/.test(lowerKey)) {
+        const nextMistletoeBuffer = (mistletoeBufferRef.current + lowerKey).slice(-9)
+        mistletoeBufferRef.current = nextMistletoeBuffer
+        if (nextMistletoeBuffer === 'mistletoe') {
+          mistletoeBufferRef.current = ''
+          triggerMistletoeSequence()
+        }
+      }
     }
 
     window.addEventListener('keydown', handleBadKeySequence)
     return () => window.removeEventListener('keydown', handleBadKeySequence)
-  }, [sessionRole, showUnlockModal, stageView, activeSelectedTarget, triggerBadSequence])
+  }, [
+    sessionRole,
+    showUnlockModal,
+    stageView,
+    activeSelectedTarget,
+    triggerBadSequence,
+    triggerMistletoeSequence,
+  ])
 
   // Admin View Stage 1 keyboard shortcuts (c/b/e/s for correct, 1/2/3/4 for wrong).
   useEffect(() => {
@@ -886,6 +943,7 @@ function App() {
     if (stageView === 'loading-to-2') {
       const timer = window.setTimeout(() => {
         attemptsRef.current = 0
+        mistletoeTypedRef.current = false
         setAttempts(0)
         setStage2Error('')
         setPassword('')
@@ -989,7 +1047,7 @@ function App() {
   const handleAdminSyncCodingInput = (value, overrideTarget) => {
     const target = overrideTarget ?? activeSelectedTarget
     if (target === 'all') {
-      setPassword(value)
+      updateStage2Password(value)
     }
     publishSyncMessage(
       'SYNC_CODING_INPUT',
@@ -1158,7 +1216,7 @@ function App() {
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 disabled={attempts >= MAX_STAGE2_ATTEMPTS}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => updateStage2Password(e.target.value)}
                 placeholder="输入编码..."
                 autoFocus
                 autoComplete="new-password"

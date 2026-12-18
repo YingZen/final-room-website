@@ -237,12 +237,18 @@ export function stopVictoryAudio() {
 function stopActiveInterruptElements() {
   Object.values(interruptAudioElements).forEach((el) => {
     try {
-      el.pause()
-      el.currentTime = 0
+      if (!el.paused || el.currentTime > 0) {
+        el.pause()
+        el.currentTime = 0
+      }
     } catch {
       // Ignore pause errors.
     }
   })
+}
+
+export function isInterruptKeyPlaying(key) {
+  return isInterruptPlaying && activeInterruptKey === key
 }
 
 /**
