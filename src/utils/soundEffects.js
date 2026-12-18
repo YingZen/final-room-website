@@ -1,7 +1,14 @@
 let audioContext = null
-let isBadPlaying = false
-let badAudioElement = null
-let badFinishedCallback = null
+let isInterruptPlaying = false
+let activeInterruptKey = null
+let interruptFinishedCallback = null
+
+const INTERRUPT_SOUND_URLS = {
+  bad: '/Bad.mp3',
+  mistletoe: '/mistletoe_audio.mp3',
+}
+
+const interruptAudioElements = {}
 
 const SLOT_SOUND_URLS = {
   core: '/Core_audio.mp3',
@@ -22,27 +29,33 @@ function getAudioContext() {
   return audioContext
 }
 
-function getBadAudioElement() {
+function getInterruptAudioElement(key) {
   if (typeof window === 'undefined') return null
-  if (!badAudioElement) {
-    badAudioElement = new Audio('/Bad.mp3')
-    badAudioElement.preload = 'auto'
-    badAudioElement.volume = 0.95
+  const url = INTERRUPT_SOUND_URLS[key]
+  if (!url) return null
+
+  if (!interruptAudioElements[key]) {
+    const el = new Audio(url)
+    el.preload = 'auto'
+    el.volume = 0.95
 
     const handleComplete = () => {
-      if (!isBadPlaying) return
-      isBadPlaying = false
-      const cb = badFinishedCallback
-      badFinishedCallback = null
+      if (!isInterruptPlaying || activeInterruptKey !== key) return
+      isInterruptPlaying = false
+      activeInterruptKey = null
+      const cb = interruptFinishedCallback
+      interruptFinishedCallback = null
       if (typeof cb === 'function') {
         cb()
       }
     }
 
-    badAudioElement.addEventListener('ended', handleComplete)
-    badAudioElement.addEventListener('error', handleComplete)
+    el.addEventListener('ended', handleComplete)
+    el.addEventListener('error', handleComplete)
+    interruptAudioElements[key] = el
   }
-  return badAudioElement
+
+  return interruptAudioElements[key]
 }
 
 function createLoopElement(url, volume) {
@@ -59,12 +72,12 @@ function createLoopElement(url, volume) {
 
       // Guard against unexpected pause or end while loop is supposed to be active.
       element.addEventListener('pause', () => {
-        if (wanted && !isBadPlaying && !document.hidden && element) {
+        if (wanted && !isInterruptPlaying && !document.hidden && element) {
           element.play().catch(() => {})
         }
       })
       element.addEventListener('ended', () => {
-        if (wanted && !isBadPlaying && element) {
+        if (wanted && !isInterruptPlaying && element) {
           element.currentTime = 0
           element.play().catch(() => {})
         }
@@ -81,7 +94,7 @@ function createLoopElement(url, volume) {
   }
 
   const start = () => {
-    if (isBadPlaying) return
+    if (isInterruptPlaying) return
     wanted = true
     const el = getElement()
     if (!el) return
@@ -92,7 +105,7 @@ function createLoopElement(url, volume) {
       const p = el.play()
       if (p && typeof p.then === 'function') {
         p.then(() => {
-          if (!wanted || isBadPlaying) {
+          if (!wanted || isInterruptPlaying) {
             el.muted = true
             el.volume = 0
             el.pause()
@@ -156,10 +169,12 @@ export function preloadAllAudio() {
   loopTrack1.preload()
   loopTrack2.preload()
   victoryTrack.preload()
-  const badEl = getBadAudioElement()
-  if (badEl && badEl.readyState === 0) {
-    badEl.load()
-  }
+  Object.keys(INTERRUPT_SOUND_URLS).forEach((key) => {
+    const el = getInterruptAudioElement(key)
+    if (el && el.readyState === 0) {
+      el.load()
+    }
+  })
 }
 
 /**
@@ -173,7 +188,7 @@ export function primeVictoryAudio() {
  * Starts both Loop_audio1.mp3 and Loop_audio2.mp3 synchronously so they play and overlap together.
  */
 export function startBackgroundLoops() {
-  if (isBadPlaying) return
+  if (isInterruptPlaying) return
   loopTrack1.start()
   loopTrack2.start()
 }
@@ -206,7 +221,7 @@ export function stopAllSlotSounds() {
  * Stops both background loops and any other audio, then starts Victory_audio.mp3 in a loop.
  */
 export function startVictoryAudio() {
-  if (isBadPlaying) return
+  if (isInterruptPlaying) return
   stopBackgroundLoops()
   stopAllSlotSounds()
   victoryTrack.start()
@@ -219,21 +234,36 @@ export function stopVictoryAudio() {
   victoryTrack.stop()
 }
 
+function stopActiveInterruptElements() {
+  Object.values(interruptAudioElements).forEach((el) => {
+    try {
+      el.pause()
+      el.currentTime = 0
+    } catch {
+      // Ignore pause errors.
+    }
+  })
+}
+
 /**
- * Immediately stops all looping audio and plays /Bad.mp3; invokes onFinished when done.
+ * Immediately stops all looping audio and plays a keyword interrupt track;
+ * invokes onFinished when the track finishes playing.
  */
-export function playBadAudio(onFinished) {
-  isBadPlaying = true
-  badFinishedCallback = onFinished || null
+export function playInterruptAudio(key, onFinished) {
+  stopActiveInterruptElements()
+  isInterruptPlaying = true
+  activeInterruptKey = key
+  interruptFinishedCallback = onFinished || null
 
   stopBackgroundLoops()
   stopVictoryAudio()
   stopAllSlotSounds()
 
-  const el = getBadAudioElement()
+  const el = getInterruptAudioElement(key)
   if (!el) {
-    isBadPlaying = false
-    badFinishedCallback = null
+    isInterruptPlaying = false
+    activeInterruptKey = null
+    interruptFinishedCallback = null
     if (typeof onFinished === 'function') onFinished()
     return
   }
@@ -246,17 +276,34 @@ export function playBadAudio(onFinished) {
     const p = el.play()
     if (p && typeof p.catch === 'function') {
       p.catch(() => {
-        isBadPlaying = false
-        const cb = badFinishedCallback
-        badFinishedCallback = null
+        if (activeInterruptKey !== key) return
+        isInterruptPlaying = false
+        activeInterruptKey = null
+        const cb = interruptFinishedCallback
+        interruptFinishedCallback = null
         if (typeof cb === 'function') cb()
       })
     }
   } catch {
-    isBadPlaying = false
-    badFinishedCallback = null
+    isInterruptPlaying = false
+    activeInterruptKey = null
+    interruptFinishedCallback = null
     if (typeof onFinished === 'function') onFinished()
   }
+}
+
+/**
+ * Immediately stops all looping audio and plays /Bad.mp3; invokes onFinished when done.
+ */
+export function playBadAudio(onFinished) {
+  playInterruptAudio('bad', onFinished)
+}
+
+/**
+ * Immediately stops all looping audio and plays /mistletoe_audio.mp3; invokes onFinished when done.
+ */
+export function playMistletoeAudio(onFinished) {
+  playInterruptAudio('mistletoe', onFinished)
 }
 
 /**
@@ -264,7 +311,7 @@ export function playBadAudio(onFinished) {
  * Energy_audio.mp3, or Santa_audio.mp3) concurrently with background loops.
  */
 export function playSlotCorrectSound(slotId) {
-  if (isBadPlaying) return
+  if (isInterruptPlaying) return
   const url = SLOT_SOUND_URLS[slotId]
   if (!url) return
 
@@ -287,7 +334,7 @@ export function playSlotCorrectSound(slotId) {
  * Synthesizes a clear descending error buzzer when a wrong key (1, 2, 3, 4) is pressed.
  */
 export function playWrongKeySound() {
-  if (isBadPlaying) return
+  if (isInterruptPlaying) return
   const ctx = getAudioContext()
   if (!ctx) return
 

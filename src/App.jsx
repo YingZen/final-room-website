@@ -14,6 +14,7 @@ import {
 } from './utils/gameSync'
 import {
   playBadAudio,
+  playMistletoeAudio,
   playSlotCorrectSound,
   playWrongKeySound,
   preloadAllAudio,
@@ -71,6 +72,11 @@ const CELEBRATION_SPARKS = Array.from({ length: 24 }, (_, index) => {
 function isValidCoding(value) {
   const normalized = value.toLowerCase().replace(/[^a-z0-9]/g, '')
   return VALID_CODING_COMBINATIONS.has(normalized)
+}
+
+function containsMistletoe(value) {
+  const normalized = value.toLowerCase().replace(/[^a-z0-9]/g, '')
+  return normalized.includes('mistletoe')
 }
 
 function requestFullscreenSafe() {
@@ -233,17 +239,30 @@ function App() {
     [shouldPlayLocalAudio],
   )
 
-  const triggerBadSequence = useCallback(() => {
-    const { sessionRole: currentRole, adminAudioMuted: muted } = latestAudioStateRef.current
-    if (!shouldPlayLocalAudio(currentRole, muted)) return
+  const triggerInterruptAudio = useCallback(
+    (playFn, trackBadState) => {
+      const { sessionRole: currentRole, adminAudioMuted: muted } = latestAudioStateRef.current
+      if (!shouldPlayLocalAudio(currentRole, muted)) return
 
-    setIsBadActive(true)
-    playBadAudio(() => {
-      setIsBadActive(false)
-      const latest = latestAudioStateRef.current
-      syncAudioForStage(latest.stageView, latest.sessionRole, latest.adminAudioMuted)
-    })
-  }, [shouldPlayLocalAudio, syncAudioForStage])
+      setIsBadActive(trackBadState)
+      playFn(() => {
+        if (trackBadState) {
+          setIsBadActive(false)
+        }
+        const latest = latestAudioStateRef.current
+        syncAudioForStage(latest.stageView, latest.sessionRole, latest.adminAudioMuted)
+      })
+    },
+    [shouldPlayLocalAudio, syncAudioForStage],
+  )
+
+  const triggerBadSequence = useCallback(() => {
+    triggerInterruptAudio(playBadAudio, true)
+  }, [triggerInterruptAudio])
+
+  const triggerMistletoeSequence = useCallback(() => {
+    triggerInterruptAudio(playMistletoeAudio, false)
+  }, [triggerInterruptAudio])
 
   const triggerShake = useCallback(() => {
     setIsShaking(false)
@@ -371,7 +390,9 @@ function App() {
       setPassword('')
       setAttempts(nextAttempts)
 
-      if (/\bbad\b/i.test(candidate)) {
+      if (containsMistletoe(candidate)) {
+        triggerMistletoeSequence()
+      } else if (/\bbad\b/i.test(candidate)) {
         triggerBadSequence()
       }
 
@@ -389,7 +410,13 @@ function App() {
       triggerShake()
       inputRef.current?.focus()
     },
-    [applySetStage, shouldPlayLocalAudio, triggerBadSequence, triggerShake],
+    [
+      applySetStage,
+      shouldPlayLocalAudio,
+      triggerBadSequence,
+      triggerMistletoeSequence,
+      triggerShake,
+    ],
   )
 
   const correctCount = KEYHOLE_SLOTS.filter((slot) => Boolean(correctKeys[slot.id])).length
