@@ -160,6 +160,7 @@ export function publishSyncMessage(type, payload = {}, options = {}) {
       (type === 'KEYHOLE_ACTION' ||
         type === 'SET_STAGE' ||
         type === 'TRIGGER_BAD' ||
+        type === 'TRIGGER_MISTLETOE' ||
         type === 'SYNC_CODING_INPUT' ||
         type === 'SYNC_CODING_SUBMIT' ||
         type === 'SET_LOCK_STATE' ||

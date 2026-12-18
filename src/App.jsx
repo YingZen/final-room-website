@@ -582,12 +582,6 @@ function App() {
   const updateStage2Password = useCallback(
     (nextValue) => {
       setPassword(nextValue)
-      const isStage2Active =
-        stageViewRef.current === 'stage2' || latestAudioStateRef.current.stageView === 'stage2'
-      if (!isStage2Active) {
-        mistletoeTypedRef.current = false
-        return
-      }
 
       if (containsMistletoe(nextValue)) {
         if (!mistletoeTypedRef.current) {
@@ -605,6 +599,7 @@ function App() {
     applyKeyholeAction,
     applySetStage,
     triggerBadSequence,
+    triggerMistletoeSequence,
     applyCodingSubmission,
     updateStage2Password,
   })
@@ -613,6 +608,7 @@ function App() {
       applyKeyholeAction,
       applySetStage,
       triggerBadSequence,
+      triggerMistletoeSequence,
       applyCodingSubmission,
       updateStage2Password,
     }
@@ -620,6 +616,7 @@ function App() {
     applyKeyholeAction,
     applySetStage,
     triggerBadSequence,
+    triggerMistletoeSequence,
     applyCodingSubmission,
     updateStage2Password,
   ])
@@ -704,6 +701,8 @@ function App() {
           handlers.applySetStage(event.payload.targetView)
         } else if (event.type === 'TRIGGER_BAD') {
           handlers.triggerBadSequence()
+        } else if (event.type === 'TRIGGER_MISTLETOE') {
+          handlers.triggerMistletoeSequence()
         } else if (event.type === 'SYNC_CODING_INPUT') {
           handlers.updateStage2Password(event.payload.value ?? '')
         } else if (event.type === 'SYNC_CODING_SUBMIT') {
@@ -818,12 +817,27 @@ function App() {
     }
   }, [sessionRole])
 
-  // Global keyboard sequence detector for "bad" (Stage 3 or Admin Stage 1 outside inputs).
+  // Global keyboard sequence detector for "bad" and "mistletoe" (outside inputs).
   useEffect(() => {
     if (sessionRole === 'login' || showUnlockModal) return undefined
     if (sessionRole === 'player' && stageView === 'stage1') return undefined
 
-    const handleBadKeySequence = (event) => {
+    const dispatchKeywordInterrupt = (syncType, triggerLocal) => {
+      if (sessionRole === 'admin') {
+        if (activeSelectedTarget === 'all') {
+          triggerLocal()
+        }
+        publishSyncMessage(
+          syncType,
+          {},
+          { targetPlayerId: activeSelectedTarget, authSecret: authSecretRef.current },
+        )
+      } else {
+        triggerLocal()
+      }
+    }
+
+    const handleKeywordSequence = (event) => {
       if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
       const targetTag = event.target?.tagName
       if (targetTag === 'INPUT' || targetTag === 'TEXTAREA') {
@@ -834,36 +848,25 @@ function App() {
 
       if (event.key.length !== 1) return
       const lowerKey = event.key.toLowerCase()
-      const nextBuffer = (badBufferRef.current + lowerKey).slice(-3)
-      badBufferRef.current = nextBuffer
-      if (nextBuffer === 'bad') {
+      const nextBadBuffer = (badBufferRef.current + lowerKey).slice(-3)
+      badBufferRef.current = nextBadBuffer
+      if (nextBadBuffer === 'bad') {
         badBufferRef.current = ''
-        if (sessionRole === 'admin') {
-          if (activeSelectedTarget === 'all') {
-            triggerBadSequence()
-          }
-          publishSyncMessage(
-            'TRIGGER_BAD',
-            {},
-            { targetPlayerId: activeSelectedTarget, authSecret: authSecretRef.current },
-          )
-        } else {
-          triggerBadSequence()
-        }
+        dispatchKeywordInterrupt('TRIGGER_BAD', triggerBadSequence)
       }
 
-      if (stageViewRef.current === 'stage2' && /[a-z0-9]/.test(lowerKey)) {
+      if (/[a-z0-9]/.test(lowerKey)) {
         const nextMistletoeBuffer = (mistletoeBufferRef.current + lowerKey).slice(-9)
         mistletoeBufferRef.current = nextMistletoeBuffer
         if (nextMistletoeBuffer === 'mistletoe') {
           mistletoeBufferRef.current = ''
-          triggerMistletoeSequence()
+          dispatchKeywordInterrupt('TRIGGER_MISTLETOE', triggerMistletoeSequence)
         }
       }
     }
 
-    window.addEventListener('keydown', handleBadKeySequence)
-    return () => window.removeEventListener('keydown', handleBadKeySequence)
+    window.addEventListener('keydown', handleKeywordSequence)
+    return () => window.removeEventListener('keydown', handleKeywordSequence)
   }, [
     sessionRole,
     showUnlockModal,
