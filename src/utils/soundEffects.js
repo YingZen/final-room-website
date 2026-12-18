@@ -247,10 +247,6 @@ function stopActiveInterruptElements() {
   })
 }
 
-export function isInterruptKeyPlaying(key) {
-  return isInterruptPlaying && activeInterruptKey === key
-}
-
 /**
  * Immediately stops all looping audio and plays a keyword interrupt track;
  * invokes onFinished when the track finishes playing.
